@@ -1,0 +1,433 @@
+"""
+app.py
+------
+BlueWatch 2.0 (Sagar-AI Edition)
+Tab 1: Gulf of Mannar Coral-Reef Thermal Stress Explorer (Original Prototype)
+Tab 2: Sagar-AI Fisherman Route & Maritime Safety Co-Pilot (New AI Module)
+
+Run with:  python -m streamlit run app.py
+"""
+
+from pathlib import Path
+
+import folium
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+from streamlit_folium import st_folium
+
+from src.ocean_data_loader import load_ocean_grid
+from src.route_planner import (
+    compute_pfz_hotspots,
+    plan_current_aware_route,
+    simulate_engine_stall_drift,
+)
+from src.tn_maritime_geo import IMBL_COORDINATES, TN_HARBOURS
+
+# ---------- Settings ----------
+DATA_FILE = Path("data") / "processed" / "sst_with_indicators.csv"
+EVENTS_FILE = Path("data") / "raw" / "bleaching_events.csv"
+
+ALERT_ORDER = ["No Stress", "Watch", "Warning", "Alert Level 1", "Alert Level 2", "No data"]
+ALERT_COLORS = {
+    "No Stress": "#2e86de",
+    "Watch": "#f1c40f",
+    "Warning": "#e67e22",
+    "Alert Level 1": "#e74c3c",
+    "Alert Level 2": "#8e1b1b",
+    "No data": "#95a5a6",
+}
+
+st.set_page_config(page_title="BlueWatch 2.0 | Sagar-AI", page_icon="🌊", layout="wide")
+
+
+# ---------- Data loading ----------
+@st.cache_data
+def load_coral_data():
+    df = pd.read_csv(DATA_FILE, parse_dates=["date"])
+    events = pd.read_csv(EVENTS_FILE, parse_dates=["start_date", "end_date"])
+    return df, events
+
+
+@st.cache_resource
+def get_ocean_physics(use_live_api: bool = False):
+    return load_ocean_grid(use_live_api=use_live_api)
+
+
+def check_files():
+    """Show a friendly message if the coral CSV files are missing."""
+    if not DATA_FILE.exists() or not EVENTS_FILE.exists():
+        st.error(
+            "Coral SST data files not found. Please run these in the terminal first:\n\n"
+            "1. python generate_sample_data.py\n\n"
+            "2. python prepare_data.py"
+        )
+        st.stop()
+
+
+# ---------- Tab 1: Coral Bleaching Helpers ----------
+def add_event_bands(fig, events, start, end):
+    for _, row in events.iterrows():
+        if row["end_date"] >= start and row["start_date"] <= end:
+            fig.add_vrect(
+                x0=str(row["start_date"].date()),
+                x1=str(row["end_date"].date()),
+                fillcolor="#e74c3c",
+                opacity=0.15,
+                line_width=0,
+            )
+
+
+def make_sst_chart(data, events, start, end):
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=data["date"], y=data["sst_c"], mode="lines",
+                             name="SST", line=dict(color="#2e86de", width=1.5)))
+    mmm = data["mmm_c"].iloc[0]
+    fig.add_hline(y=mmm, line_dash="dash", line_color="#27ae60",
+                  annotation_text="MMM (baseline)", annotation_position="bottom right")
+    fig.add_hline(y=mmm + 1, line_dash="dash", line_color="#e74c3c",
+                  annotation_text="MMM + 1 C (bleaching threshold)",
+                  annotation_position="top right")
+    add_event_bands(fig, events, start, end)
+    fig.update_layout(title="Sea-surface temperature", yaxis_title="SST (C)",
+                      xaxis_title="Date", height=360, margin=dict(t=50, b=40))
+    return fig
+
+
+def make_dhw_chart(data, events, start, end):
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=data["date"], y=data["dhw_c_weeks"], mode="lines",
+                             name="DHW", line=dict(color="#e67e22", width=2)))
+    fig.add_hline(y=4, line_dash="dash", line_color="#e74c3c",
+                  annotation_text="Alert Level 1 (DHW 4)", annotation_position="top left")
+    fig.add_hline(y=8, line_dash="dash", line_color="#8e1b1b",
+                  annotation_text="Alert Level 2 (DHW 8)", annotation_position="top left")
+    add_event_bands(fig, events, start, end)
+    fig.update_layout(title="Degree Heating Weeks (DHW)", yaxis_title="DHW (C-weeks)",
+                      xaxis_title="Date", height=360, margin=dict(t=50, b=40))
+    return fig
+
+
+def make_alert_bar(data):
+    counts = data["alert_level"].value_counts().reindex(ALERT_ORDER).dropna()
+    fig = go.Figure(go.Bar(
+        x=counts.index,
+        y=counts.values,
+        marker_color=[ALERT_COLORS[a] for a in counts.index],
+    ))
+    fig.update_layout(title="Days in each alert level (selected period)",
+                      yaxis_title="Number of days", height=300, margin=dict(t=50, b=40))
+    return fig
+
+
+def make_coral_map(df, end_date):
+    day = df[df["date"] == end_date]
+    if day.empty:
+        day = df[df["date"] == df["date"].max()]
+
+    center = [day["latitude"].mean(), day["longitude"].mean()]
+    m = folium.Map(location=center, zoom_start=8, tiles="OpenStreetMap")
+
+    for _, row in day.iterrows():
+        color = ALERT_COLORS.get(row["alert_level"], "#95a5a6")
+        popup = (f"<b>{row['location']}</b><br>"
+                 f"Date: {row['date'].date()}<br>"
+                 f"SST: {row['sst_c']} C<br>"
+                 f"HotSpot: {row['hotspot_c']} C<br>"
+                 f"DHW: {row['dhw_c_weeks']} C-weeks<br>"
+                 f"Alert: {row['alert_level']}")
+        folium.CircleMarker(
+            location=[row["latitude"], row["longitude"]],
+            radius=12, color=color, fill=True, fill_color=color, fill_opacity=0.8,
+            popup=folium.Popup(popup, max_width=250), tooltip=row["location"],
+        ).add_to(m)
+    return m
+
+
+# ---------- Tab 2: Sagar-AI Maritime Map & Advisory Helpers ----------
+def make_sagar_map(ds, harbour_name, harbour_coords, hotspots, selected_spot, route_res, drift_res):
+    m = folium.Map(location=[harbour_coords[0], harbour_coords[1] + 0.35], zoom_start=8, tiles="OpenStreetMap")
+
+    # 1. International Maritime Boundary Line (IMBL) in Red
+    folium.PolyLine(
+        locations=IMBL_COORDINATES,
+        color="#e74c3c",
+        weight=4,
+        dash_array="8, 8",
+        tooltip="IMBL (India - Sri Lanka Maritime Boundary)",
+    ).add_to(m)
+
+    # 2. Subsampled Surface Current Vectors (uo, vo)
+    lats = ds["latitude"].values
+    lons = ds["longitude"].values
+    uo = ds["uo"].values
+    vo = ds["vo"].values
+    for r in range(0, len(lats), 3):
+        for c in range(0, len(lons), 3):
+            if np.isnan(uo[r, c]) or np.isnan(vo[r, c]):
+                continue
+            lat0, lon0 = float(lats[r]), float(lons[c])
+            # Scale velocity vector for clear map visualization
+            lat1 = lat0 + float(vo[r, c]) * 0.25
+            lon1 = lon0 + float(uo[r, c]) * 0.25
+            speed = float(np.hypot(uo[r, c], vo[r, c]))
+            folium.PolyLine(
+                locations=[(lat0, lon0), (lat1, lon1)],
+                color="#3498db",
+                weight=2,
+                opacity=0.65,
+                tooltip=f"Surface Current: {speed:.2f} m/s",
+            ).add_to(m)
+
+    # 3. All Top Potential Fishing Zones (PFZs)
+    for spot in hotspots:
+        is_target = spot["rank"] == selected_spot["rank"]
+        folium.CircleMarker(
+            location=[spot["lat"], spot["lon"]],
+            radius=13 if is_target else 8,
+            color="#16a085" if is_target else "#2980b9",
+            fill=True,
+            fill_color="#1abc9c" if is_target else "#5dade2",
+            fill_opacity=0.85,
+            popup=(
+                f"<b>PFZ Hotspot #{spot['rank']}</b><br>"
+                f"Thermal Front Score: {spot['pfz_score']}/100<br>"
+                f"SST: {spot['sst_c']} °C<br>"
+                f"IMBL Safety Buffer: {spot['imbl_buffer_km']} km"
+            ),
+            tooltip=f"PFZ #{spot['rank']} (Score: {spot['pfz_score']})",
+        ).add_to(m)
+
+    # 4. Optimal Current-Aware A* Route
+    if route_res.get("success"):
+        folium.PolyLine(
+            locations=route_res["waypoints"],
+            color="#27ae60",
+            weight=5,
+            opacity=0.9,
+            tooltip=(
+                f"Optimal Route: {route_res['distance_km']} km | "
+                f"ETA: {route_res['eta_hours']} hrs | Fuel Saved: {route_res['fuel_saved_pct']}%"
+            ),
+        ).add_to(m)
+
+    # 5. 6-Hour Engine-Stall Drift Trajectory
+    if drift_res and len(drift_res["trajectory"]) > 1:
+        drift_pts = [(p["lat"], p["lon"]) for p in drift_res["trajectory"]]
+        folium.PolyLine(
+            locations=drift_pts,
+            color="#d35400",
+            weight=4,
+            dash_array="4, 6",
+            tooltip="Predicted 6-Hr Drift if Engine Stalls at PFZ",
+        ).add_to(m)
+        end_pt = drift_res["trajectory"][-1]
+        folium.CircleMarker(
+            location=[end_pt["lat"], end_pt["lon"]],
+            radius=7,
+            color="#c0392b",
+            fill=True,
+            fill_color="#e67e22",
+            tooltip=f"6-Hr Drift Endpoint (IMBL Margin: {end_pt['imbl_km']} km)",
+        ).add_to(m)
+
+    # 6. Departure Harbour Marker
+    folium.Marker(
+        location=[harbour_coords[0], harbour_coords[1]],
+        popup=f"<b>Departure Harbour:</b> {harbour_name}",
+        tooltip=f"Harbour: {harbour_name}",
+        icon=folium.Icon(color="darkblue", icon="anchor", prefix="fa"),
+    ).add_to(m)
+
+    return m
+
+
+def generate_bilingual_advisory(harbour_name, spot, route_res, drift_res):
+    """Generates clear English + Tamil operational safety briefings for fishermen."""
+    imbl_status_en = (
+        f"ALERT: Engine stall at this zone will drift across the IMBL in {drift_res['crossing_hour']} hrs!"
+        if drift_res["crosses_imbl"]
+        else f"SAFE BUFFER: Even if engine stalls for 6 hrs, boat stays {drift_res['final_imbl_margin_km']} km inside Indian waters."
+    )
+    imbl_status_ta = (
+        f"எச்சரிக்கை: இயந்திரம் பழுதானால் {drift_res['crossing_hour']} மணி நேரத்தில் கடல் எல்லையை (IMBL) கடக்கும் அபாயம் உள்ளது!"
+        if drift_res["crosses_imbl"]
+        else f"பாதுகாப்பு: இயந்திரம் பழுதானாலும் 6 மணி நேரத்திற்கு இந்திய கடல் எல்லைக்குள் ({drift_res['final_imbl_margin_km']} கி.மீ) பாதுகாப்பாக இருக்கும்."
+    )
+
+    en_msg = (
+        f"**Departure:** {harbour_name} → **Target PFZ #{spot['rank']}** ({spot['lat']}°N, {spot['lon']}°E)\n\n"
+        f"- **Optimal Transit:** {route_res['distance_km']} km (~{route_res['eta_hours']} hrs) | **Fuel Saved via Currents:** {route_res['fuel_saved_pct']}%\n"
+        f"- **Minimum IMBL Margin Along Route:** {route_res['min_imbl_margin_km']} km (Indian side)\n"
+        f"- **Drift Forecast:** {imbl_status_en}"
+    )
+    ta_msg = (
+        f"**புறப்படும் துறைமுகம்:** {harbour_name} → **மீன்பிடி மண்டலம் #{spot['rank']}** ({spot['lat']}°N, {spot['lon']}°E)\n\n"
+        f"- **பயண தூரம்:** {route_res['distance_km']} கி.மீ (~{route_res['eta_hours']} மணி நேரம்) | **எரிபொருள் சேமிப்பு:** {route_res['fuel_saved_pct']}%\n"
+        f"- **எல்லை பாதுகாப்பு தூரம்:** {route_res['min_imbl_margin_km']} கி.மீ (இந்திய கடல் பகுதி)\n"
+        f"- **நீரோட்ட எச்சரிக்கை:** {imbl_status_ta}"
+    )
+    return en_msg, ta_msg
+
+
+# ---------- Main app ----------
+def main():
+    check_files()
+    df, events = load_coral_data()
+
+    st.title("🌊 BlueWatch 2.0 — Sagar-AI Marine Intelligence")
+    st.caption(
+        "Integrated Coral-Reef Thermal Stress Monitor & AI-Powered Fisherman Route / IMBL Safety Co-Pilot"
+    )
+
+    tab1, tab2 = st.tabs([
+        "🧭 Sagar-AI: Fisherman Route & IMBL Safety Co-Pilot",
+        "🪸 Coral Reef Thermal Stress Explorer (BlueWatch v1)",
+    ])
+
+    # =========================================================================
+    # TAB 2 (SHOWN FIRST FOR DEMO): SAGAR-AI MARINE ROUTE & SAFETY CO-PILOT
+    # =========================================================================
+    with tab1:
+        col_ctrl, col_main = st.columns([1, 2.6])
+
+        with col_ctrl:
+            st.subheader("Navigation Controls")
+            use_live = st.toggle("Use Live Copernicus Marine API", value=False)
+            ds, data_status = get_ocean_physics(use_live_api=use_live)
+            st.info(f"**Ocean Feed:** {data_status}")
+
+            harbour_name = st.selectbox("Departure Harbour (Tamil Nadu)", list(TN_HARBOURS.keys()), index=4)
+            harbour_coords = TN_HARBOURS[harbour_name]
+
+            boat_knots = st.slider("Boat Cruising Speed (knots)", min_value=5.0, max_value=14.0, value=8.5, step=0.5)
+            boat_speed_mps = boat_knots * 0.514444
+
+            imbl_buffer = st.slider("IMBL Safety Geofence Buffer (km)", min_value=2.0, max_value=15.0, value=4.0, step=0.5)
+
+            _, hotspots = compute_pfz_hotspots(ds, top_k=5)
+            if not hotspots:
+                st.error("No valid PFZ hotspots detected on current grid.")
+                st.stop()
+
+            spot_labels = [
+                f"PFZ #{s['rank']} — Score {s['pfz_score']}/100 ({s['lat']}°N, {s['lon']}°E)"
+                for s in hotspots
+            ]
+            chosen_idx = st.selectbox("Target Potential Fishing Zone", range(len(spot_labels)), format_func=lambda i: spot_labels[i])
+            selected_spot = hotspots[chosen_idx]
+
+        # Compute optimal route + 6-hour stall drift
+        route_res = plan_current_aware_route(
+            ds=ds,
+            start_lat=harbour_coords[0],
+            start_lon=harbour_coords[1],
+            goal_lat=selected_spot["lat"],
+            goal_lon=selected_spot["lon"],
+            boat_speed_mps=boat_speed_mps,
+            imbl_buffer_km=imbl_buffer,
+        )
+        drift_res = simulate_engine_stall_drift(
+            ds=ds,
+            start_lat=selected_spot["lat"],
+            start_lon=selected_spot["lon"],
+            hours=6,
+        )
+
+        with col_main:
+            if route_res["success"]:
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric("Optimal Route Distance", f"{route_res['distance_km']} km")
+                m2.metric("Estimated Transit Time", f"{route_res['eta_hours']} hrs")
+                m3.metric("Current Fuel Savings", f"{route_res['fuel_saved_pct']}%")
+                m4.metric("Min IMBL Safety Margin", f"{route_res['min_imbl_margin_km']} km")
+            else:
+                st.warning(route_res["message"])
+
+            if drift_res["crosses_imbl"]:
+                st.error(
+                    f"🚨 **IMBL Drift Hazard:** If engine stalls at PFZ #{selected_spot['rank']}, "
+                    f"surface currents will push the vessel across the IMBL in **{drift_res['crossing_hour']} hours**!"
+                )
+            else:
+                st.success(
+                    f"✅ **Safe Drift Zone:** 6-hour engine-stall drift remains **{drift_res['final_imbl_margin_km']} km** "
+                    f"inside the Indian side of the IMBL."
+                )
+
+            st_folium(
+                make_sagar_map(ds, harbour_name, harbour_coords, hotspots, selected_spot, route_res, drift_res),
+                height=440,
+                width=850,
+                key="sagar_map",
+            )
+            st.caption(
+                "🟢 Green Line: Current-Aware A* Route | 🔴 Red Dashed Line: India–Sri Lanka IMBL | "
+                "🔵 Blue Vectors: Ocean Surface Currents | 🟠 Orange Dashed Line: 6-Hr Engine-Stall Drift"
+            )
+
+            if route_res["success"]:
+                en_msg, ta_msg = generate_bilingual_advisory(harbour_name, selected_spot, route_res, drift_res)
+                b1, b2 = st.columns(2)
+                with b1:
+                    st.markdown("#### 🇬🇧 Maritime Safety Briefing (English)")
+                    st.info(en_msg)
+                with b2:
+                    st.markdown("#### 🇮🇳 மீனவர் பாதுகாப்பு அறிவிப்பு (தமிழ்)")
+                    st.info(ta_msg)
+
+    # =========================================================================
+    # TAB 1 (ORIGINAL PROTOTYPE): CORAL REEF THERMAL STRESS EXPLORER
+    # =========================================================================
+    with tab2:
+        st.warning(
+            "Currently showing SYNTHETIC sample data for coral bleaching baseline testing."
+        )
+
+        f1, f2, f3 = st.columns([1.2, 1.5, 1.3])
+        locations = sorted(df["location"].unique())
+        location = f1.selectbox("Reef Location", locations)
+
+        min_date = df["date"].min().date()
+        max_date = df["date"].max().date()
+        chosen = f2.date_input(
+            "Date range", value=(min_date, max_date), min_value=min_date, max_value=max_date
+        )
+
+        if isinstance(chosen, (list, tuple)) and len(chosen) == 2:
+            start, end = pd.Timestamp(chosen[0]), pd.Timestamp(chosen[1])
+        else:
+            st.info("Please pick both a start date and an end date.")
+            st.stop()
+
+        quick = f3.radio("Quick jump", ["Custom range", "Year 2010", "Year 2016"], horizontal=True)
+        if quick == "Year 2010":
+            start, end = pd.Timestamp("2010-01-01"), pd.Timestamp("2010-12-31")
+        elif quick == "Year 2016":
+            start, end = pd.Timestamp("2016-01-01"), pd.Timestamp("2016-12-31")
+
+        in_range = (df["date"] >= start) & (df["date"] <= end)
+        period = df[in_range]
+        place = period[period["location"] == location]
+
+        if place.empty:
+            st.warning("No data for this selection.")
+            st.stop()
+
+        stress_days = int(place["alert_level"].isin(["Warning", "Alert Level 1", "Alert Level 2"]).sum())
+        alert_days = int(place["alert_level"].isin(["Alert Level 1", "Alert Level 2"]).sum())
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Location", location)
+        c2.metric("Max DHW (C-weeks)", f"{place['dhw_c_weeks'].max():.2f}")
+        c3.metric("Days at Warning or above", stress_days)
+        c4.metric("Days at Alert Level 1 or 2", alert_days)
+
+        st_folium(make_coral_map(period, place["date"].max()), height=360, width=900, key="coral_map")
+        st.plotly_chart(make_sst_chart(place, events, start, end), use_container_width=True)
+        st.plotly_chart(make_dhw_chart(place, events, start, end), use_container_width=True)
+        st.plotly_chart(make_alert_bar(place), use_container_width=True)
+
+
+main()
