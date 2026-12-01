@@ -280,11 +280,10 @@ def generate_radio_audio(text: str, lang: str = "ta") -> BytesIO:
 
 def generate_shore_to_sea_pack(harbour_name: str, spot: dict, route_res: dict, drift_res: dict, burn_lph: float, diesel_inr: float) -> dict:
     """Generates keypad SMS, harbour pocket slip, and round-trip INR fuel metrics."""
-    dist_km = route_res["total_distance_km"]
-    eta_hr = route_res["eta_hours"]
-    savings_pct = route_res["fuel_savings_pct"]
-    margin_km = route_res["min_imbl_margin_km"]
-
+    dist_km = route_res.get("distance_km", route_res.get("total_distance_km", 0.0))
+    eta_hr = route_res.get("eta_hours", route_res.get("estimated_hours", 0.0))
+    savings_pct = route_res.get("fuel_savings_pct", 0.0)
+    margin_km = route_res.get("min_imbl_margin_km", 0.0)
     # Asymmetric round-trip fuel math (outbound current vs. opposite return current)
     outbound_litres = eta_hr * burn_lph
     return_factor = max(0.85, 1.0 + (savings_pct / 100.0) * 1.4)
