@@ -278,7 +278,54 @@ def generate_radio_audio(text: str, lang: str = "ta") -> BytesIO:
     fp.seek(0)
     return fp
 
+def generate_shore_to_sea_pack(harbour_name: str, spot: dict, route_res: dict, drift_res: dict, burn_lph: float, diesel_inr: float) -> dict:
+    """Generates keypad SMS, harbour pocket slip, and round-trip INR fuel metrics."""
+    dist_km = route_res["total_distance_km"]
+    eta_hr = route_res["eta_hours"]
+    savings_pct = route_res["fuel_savings_pct"]
+    margin_km = route_res["min_imbl_margin_km"]
 
+    # Asymmetric round-trip fuel math (outbound current vs. opposite return current)
+    outbound_litres = eta_hr * burn_lph
+    return_factor = max(0.85, 1.0 + (savings_pct / 100.0) * 1.4)
+    return_litres = outbound_litres * return_factor
+    total_litres = outbound_litres + return_litres
+    reserve_litres = return_litres * 1.15  # 15% safety reserve for return leg
+    saved_litres = (outbound_litres / max(0.5, 1.0 - savings_pct / 100.0)) - outbound_litres
+    saved_inr = max(0.0, saved_litres * diesel_inr)
+    total_cost_inr = total_litres * diesel_inr
+
+    # 160-character compact SMS for basic keypad phones
+    drift_warn = "DRIFT-ALERT!" if drift_res["crosses_imbl"] else "SAFE"
+    sms_text = (
+        f"SAGAR-AI {harbour_name[:10].upper()}->{spot['lat']:.2f}N,{spot['lon']:.2f}E | "
+        f"{dist_km:.0f}km | IMBL:{margin_km:.1f}km | {drift_warn} | Reserve:{reserve_litres:.0f}L"
+    )
+
+    # Printable Harbour Master / Boat Pocket Slip
+    pocket_slip = f"""========================================
+   SAGAR-AI HARBOUR DEPARTURE SLIP
+========================================
+Harbour       : {harbour_name}
+Target PFZ    : {spot['lat']:.3f}°N, {spot['lon']:.3f}°E
+Route Dist    : {dist_km:.1f} km (ETA: {eta_hr:.1f} hrs)
+IMBL Margin   : {margin_km:.1f} km (Indian Waters)
+6h Stall Drift: {"⚠️ CROSSES IMBL - STAY WEST" if drift_res["crosses_imbl"] else "✅ SAFE WITHIN INDIAN ZONE"}
+----------------------------------------
+FUEL & RESERVE GUARD (₹{diesel_inr:.0f}/L)
+Est. Round-Trip Fuel : {total_litres:.1f} L (₹{total_cost_inr:,.0f})
+Min Return Reserve   : {reserve_litres:.1f} L (DO NOT DROP BELOW)
+Current Assist Saved : {saved_litres:.1f} L (₹{saved_inr:,.0f})
+========================================"""
+
+    return {
+        "sms_text": sms_text,
+        "pocket_slip": pocket_slip,
+        "total_litres": total_litres,
+        "reserve_litres": reserve_litres,
+        "saved_inr": saved_inr,
+        "total_cost_inr": total_cost_inr,
+    }
 # ---------- Main app ----------
 def main():
     check_files()
@@ -392,7 +439,33 @@ def main():
                     if st.button("📻 தமிழ் கடல் வானொலி அறிவிப்பு (Tamil Audio)"):
                         clean_ta = ta_msg.replace("*", "").replace("#", "")
                         st.audio(generate_radio_audio(f"சாகர் ஏஐ கடல் வானொலி அறிவிப்பு. {clean_ta}", lang="ta"), format="audio/mp3")
+        st.markdown("---")
+        st.markdown("### 📡 Shore-to-Sea Broadcast (No-Smartphone Mode) & ⛽ Fuel Guard")
 
+        f1, f2 = st.columns(2)
+        with f1:
+                    burn_lph = st.number_input("Boat Diesel Burn Rate (Litres/Hour)", min_value=2.0, max_value=80.0, value=12.0, step=1.0)
+        with f2:
+                    diesel_inr = st.number_input("Tamil Nadu Diesel Price (₹ / Litre)", min_value=70.0, max_value=130.0, value=92.5, step=0.5)
+                    shore_pack = generate_shore_to_sea_pack(harbour_name, selected_spot, route_res, drift_res, burn_lph, diesel_inr)
+                    m1, m2, m3 = st.columns(3)
+                    m1.metric("Round-Trip Fuel Cost", f"₹{shore_pack['total_cost_inr']:,.0f}", f"{shore_pack['total_litres']:.1f} L total")
+                    m2.metric("Min Return Reserve", f"{shore_pack['reserve_litres']:.1f} L", "Turn-back threshold", delta_color="off")
+                    m3.metric("Current-Assist Savings", f"₹{shore_pack['saved_inr']:,.0f}", f"{route_res['fuel_savings_pct']:.1f}% saved")
+
+                    s1, s2 = st.columns(2)
+        with s1:
+                    st.markdown("**📱 Keypad Phone SMS Alert (Zero Internet)**")
+                    st.code(shore_pack["sms_text"], language="text")
+                    st.download_button(
+                    label="⬇️ Download Tamil VHF Radio MP3 (For Harbour PA / Walkie-Talkie)",
+                    data=generate_radio_audio(f"சாகர் ஏஐ கடல் வானொலி அறிவிப்பு. {ta_msg.replace('*', '').replace('#', '')}", lang="ta"),
+                    file_name=f"sagar_ai_tamil_vhf_{harbour_name.lower().replace(' ', '_')}.mp3",
+                    mime="audio/mp3",
+                    )
+        with s2:
+                    st.markdown("**🧾 Harbour Cooperative Pocket Slip (Printable)**")
+                    st.code(shore_pack["pocket_slip"], language="text")
     # =========================================================================
     # TAB 1 (ORIGINAL PROTOTYPE): CORAL REEF THERMAL STRESS EXPLORER
     # =========================================================================
