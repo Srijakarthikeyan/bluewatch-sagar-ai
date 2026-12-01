@@ -16,7 +16,8 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 from streamlit_folium import st_folium
-
+from io import BytesIO
+from gtts import gTTS
 from src.ocean_data_loader import load_ocean_grid
 from src.route_planner import (
     compute_pfz_hotspots,
@@ -269,6 +270,13 @@ def generate_bilingual_advisory(harbour_name, spot, route_res, drift_res):
         f"- **நீரோட்ட எச்சரிக்கை:** {imbl_status_ta}"
     )
     return en_msg, ta_msg
+def generate_radio_audio(text: str, lang: str = "ta") -> BytesIO:
+    """Converts Tamil or English safety briefing text into playable MP3 radio audio."""
+    fp = BytesIO()
+    tts = gTTS(text=text, lang=lang, slow=False)
+    tts.write_to_fp(fp)
+    fp.seek(0)
+    return fp
 
 
 # ---------- Main app ----------
@@ -334,7 +342,6 @@ def main():
             start_lon=selected_spot["lon"],
             hours=6,
         )
-
         with col_main:
             if route_res["success"]:
                 m1, m2, m3, m4 = st.columns(4)
@@ -376,6 +383,15 @@ def main():
                 with b2:
                     st.markdown("#### 🇮🇳 மீனவர் பாதுகாப்பு அறிவிப்பு (தமிழ்)")
                     st.info(ta_msg)
+                r1, r2 = st.columns(2)
+                with r1:
+                     if st.button("📻 Play English VHF Radio Briefing"):
+                        clean_en = en_msg.replace("*", "").replace("#", "")
+                        st.audio(generate_radio_audio(f"Sagar AI Marine Radio. {clean_en}", lang="en"), format="audio/mp3")
+                with r2:
+                    if st.button("📻 தமிழ் கடல் வானொலி அறிவிப்பு (Tamil Audio)"):
+                        clean_ta = ta_msg.replace("*", "").replace("#", "")
+                        st.audio(generate_radio_audio(f"சாகர் ஏஐ கடல் வானொலி அறிவிப்பு. {clean_ta}", lang="ta"), format="audio/mp3")
 
     # =========================================================================
     # TAB 1 (ORIGINAL PROTOTYPE): CORAL REEF THERMAL STRESS EXPLORER

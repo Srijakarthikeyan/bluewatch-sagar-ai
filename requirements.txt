@@ -6,3 +6,4 @@ folium
 streamlit-folium
 xarray
 netcdf4
+gTTS
