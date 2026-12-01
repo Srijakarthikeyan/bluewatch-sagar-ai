@@ -450,7 +450,7 @@ def main():
                     m1, m2, m3 = st.columns(3)
                     m1.metric("Round-Trip Fuel Cost", f"₹{shore_pack['total_cost_inr']:,.0f}", f"{shore_pack['total_litres']:.1f} L total")
                     m2.metric("Min Return Reserve", f"{shore_pack['reserve_litres']:.1f} L", "Turn-back threshold", delta_color="off")
-                    m3.metric("Current-Assist Savings", f"₹{shore_pack['saved_inr']:,.0f}", f"{route_res['fuel_savings_pct']:.1f}% saved")
+                    m3.metric("Current-Assist Savings", f"₹{shore_pack['saved_inr']:,.0f}", f"{route_res.get('fuel_savings_pct', 0.0):.1f}% saved")
 
                     s1, s2 = st.columns(2)
         with s1:
