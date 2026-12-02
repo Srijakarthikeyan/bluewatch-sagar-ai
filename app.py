@@ -278,11 +278,19 @@ def generate_radio_audio(text: str, lang: str = "ta") -> BytesIO:
     fp.seek(0)
     return fp
 
-def generate_shore_to_sea_pack(harbour_name: str, spot: dict, route_res: dict, drift_res: dict, fuel_res: dict) -> dict:
-    """Generates Shore-to-Sea broadcast assets: 160-char GSM ASCII SMS, VHF audio script & uncertainty-aware Pocket Slip."""
+def generate_shore_to_sea_pack(harbour_name: str, spot: dict, route_res: dict, drift_res: dict, burn_lph: float, diesel_inr: float) -> dict:
+    """Generates Shore-to-Sea broadcast assets & fuel guard metrics with 160-char GSM SMS guard and +25% drift uncertainty cone."""
     dist_km = route_res.get("total_distance_km", route_res.get("distance_km", 0.0))
     eta_hr = route_res.get("eta_hours", dist_km / 14.0 if dist_km else 0.0)
     imbl_margin = route_res.get("min_imbl_dist_km", 0.0)
+
+    # Round-trip fuel & reserve calculations
+    round_trip_hrs = eta_hr * 2.0
+    total_fuel_liters = round_trip_hrs * burn_lph
+    total_fuel_cost = total_fuel_liters * diesel_inr
+    min_reserve_liters = (eta_hr * 1.15) * burn_lph  # 15% return safety buffer against opposing currents
+    current_saved_liters = max(0.0, route_res.get("current_saved_liters", 0.0))
+    current_saved_cost = current_saved_liters * diesel_inr
 
     # Multi-scenario 6h drift check (Nominal vs +25% wind/current surge)
     nominal_drift_km = drift_res.get("drift_distance_km", 0.0)
@@ -298,7 +306,7 @@ def generate_shore_to_sea_pack(harbour_name: str, spot: dict, route_res: dict, d
         f"SAGAR-AI {harbour_name.split('(')[0].strip().upper()[:12]} "
         f"PFZ:{spot['lat']:.2f}N,{spot['lon']:.2f}E "
         f"DIST:{dist_km:.0f}km IMBL:{imbl_margin:.1f}km "
-        f"DRIFT6H:{sms_drift_tag} RES:{fuel_res['min_reserve_liters']:.0f}L "
+        f"DRIFT6H:{sms_drift_tag} RES:{min_reserve_liters:.0f}L "
         f"[SHORE-DISPATCH ONLY]"
     )
     sms_text = raw_sms.encode("ascii", "ignore").decode("ascii")[:160]
@@ -316,10 +324,10 @@ IMBL Margin   : {imbl_margin:.1f} km (Indian Waters)
   Surge Drift (+25%)   : {worst_case_drift_km:.1f} km ({drift_badge})
   Data Basis           : INCOIS / NOAA Surface Vector Model
 
-FUEL & RESERVE GUARD (₹{fuel_res['diesel_price']:.0f}/L):
-  Est. Round-Trip Fuel : {fuel_res['total_fuel_liters']:.1f} L (₹{fuel_res['total_fuel_cost']:,.0f})
-  Min Return Reserve   : {fuel_res['min_reserve_liters']:.1f} L (TURN-BACK LIMIT)
-  Current Assist Saved : {fuel_res['current_saved_liters']:.1f} L (₹{fuel_res['current_saved_cost']:,.0f})
+FUEL & RESERVE GUARD (₹{diesel_inr:.0f}/L):
+  Est. Round-Trip Fuel : {total_fuel_liters:.1f} L (₹{total_fuel_cost:,.0f})
+  Min Return Reserve   : {min_reserve_liters:.1f} L (TURN-BACK LIMIT)
+  Current Assist Saved : {current_saved_liters:.1f} L (₹{current_saved_cost:,.0f})
 
 CHANNELS: VHF Radio & Printed Slip valid offshore.
 (SMS valid near shore coverage only.)
@@ -330,6 +338,11 @@ DISCLAIMER: Advisory only; not for legal navigation
     return {
         "sms_text": sms_text,
         "pocket_slip": pocket_slip,
+        "total_fuel_liters": total_fuel_liters,
+        "total_fuel_cost": total_fuel_cost,
+        "min_reserve_liters": min_reserve_liters,
+        "current_saved_liters": current_saved_liters,
+        "current_saved_cost": current_saved_cost,
     }
 def generate_offline_seapack_html(harbour_name: str, harbour_lat: float, harbour_lon: float, spot: dict, imbl_coords: list) -> str:
     """Self-contained offline HTML navigator with Tiered 10/5/3km IMBL alerts, Web Audio siren fallback, GPS accuracy buffer & Wake Lock."""
