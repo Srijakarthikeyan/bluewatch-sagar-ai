@@ -335,6 +335,7 @@ DISCLAIMER: Advisory only; not for legal navigation
 (1974/1976 Indo-Sri Lanka IMBL Agreements).
 ================================================"""
 
+    saved_pct = (current_saved_liters / total_fuel_liters * 100.0) if total_fuel_liters > 0 else 0.0
     return {
         "sms_text": sms_text,
         "pocket_slip": pocket_slip,
@@ -342,13 +343,15 @@ DISCLAIMER: Advisory only; not for legal navigation
         "total_fuel_liters": total_fuel_liters,
         "total_cost_inr": total_fuel_cost,
         "total_fuel_cost": total_fuel_cost,
+        "reserve_litres": min_reserve_liters,
         "min_reserve_litres": min_reserve_liters,
         "min_reserve_liters": min_reserve_liters,
         "saved_litres": current_saved_liters,
         "current_saved_liters": current_saved_liters,
+        "saved_inr": current_saved_cost,
         "saved_cost_inr": current_saved_cost,
         "current_saved_cost": current_saved_cost,
-        "saved_pct": (current_saved_liters / total_fuel_liters * 100.0) if total_fuel_liters > 0 else 0.0,
+        "saved_pct": saved_pct,
     }
 def generate_offline_seapack_html(harbour_name: str, harbour_lat: float, harbour_lon: float, spot: dict, imbl_coords: list) -> str:
     """Self-contained offline HTML navigator with Tiered 10/5/3km IMBL alerts, Web Audio siren fallback, GPS accuracy buffer & Wake Lock."""
