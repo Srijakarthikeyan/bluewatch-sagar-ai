@@ -590,14 +590,16 @@ def main():
                     file_name=f"sagar_ai_tamil_vhf_{harbour_name.lower().replace(' ', '_')}.mp3",
                     mime="audio/mp3",
                     )
+                    start_pt = route_res.get("waypoints", [[9.288, 79.152]])[0]
+                    imbl_pts = globals().get("IMBL_COORDINATES", globals().get("IMBL_LINE", [[9.0, 79.3], [9.5, 79.6], [10.0, 79.9]]))
                     st.download_button(
                     label="🧭 Download Offline Sea-Pack (Zero-Internet GPS HTML)",
                     data=generate_offline_seapack_html(
                         harbour_name,
-                        harbour_lat,
-                        harbour_lon,
+                        start_pt[0],
+                        start_pt[1],
                         selected_spot,
-                        IMBL_COORDINATES,
+                        imbl_pts,
                     ),
                     file_name=f"sagar_ai_offline_seapack_{harbour_name.lower().replace(' ', '_')}.html",
                     mime="text/html",
