@@ -326,7 +326,7 @@ Current Assist Saved : {saved_litres:.1f} L (₹{saved_inr:,.0f})
         "total_cost_inr": total_cost_inr,
     }
 def generate_offline_seapack_html(harbour_name: str, harbour_lat: float, harbour_lon: float, spot: dict, imbl_coords: list) -> str:
-    """Generates a self-contained offline HTML navigator using phone satellite GPS + Web Speech Tamil alerts."""
+    """Self-contained offline HTML navigator with Tiered 10/5/3km IMBL alerts, Web Audio siren fallback, GPS accuracy buffer & Wake Lock."""
     import json
     imbl_json = json.dumps(imbl_coords)
     return f"""<!DOCTYPE html>
@@ -336,45 +336,54 @@ def generate_offline_seapack_html(harbour_name: str, harbour_lat: float, harbour
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Sagar-AI Offline Sea-Pack | {harbour_name}</title>
 <style>
-  body {{ font-family: system-ui, sans-serif; background: #071926; color: #f0f7ff; margin: 0; padding: 16px; }}
-  .card {{ background: #0e2a3f; border-radius: 12px; padding: 16px; margin-bottom: 14px; border: 1px solid #1e4b6e; }}
-  .danger {{ background: #5c1018 !important; border-color: #ff4d5e !important; animation: pulse 1s infinite; }}
-  @keyframes pulse {{ 0%, 100% {{ opacity: 1; }} 50% {{ opacity: 0.75; }} }}
-  h1 {{ font-size: 1.25rem; margin: 0 0 6px 0; color: #38bdf8; }}
-  .big {{ font-size: 1.9rem; font-weight: 800; margin: 4px 0; }}
-  .label {{ font-size: 0.85rem; color: #94a3b8; text-transform: uppercase; }}
-  button {{ width: 100%; padding: 14px; font-size: 1.05rem; font-weight: 700; border: none; border-radius: 10px; background: #0284c7; color: white; cursor: pointer; margin-top: 8px; }}
+  body {{ font-family: system-ui, sans-serif; background: #071926; color: #f0f7ff; margin: 0; padding: 14px; }}
+  .card {{ background: #0e2a3f; border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid #1e4b6e; }}
+  .warn10 {{ background: #423306 !important; border-color: #eab308 !important; }}
+  .warn5 {{ background: #592605 !important; border-color: #f97316 !important; }}
+  .danger3 {{ background: #5c1018 !important; border-color: #ff4d5e !important; animation: pulse 0.9s infinite; }}
+  @keyframes pulse {{ 0%, 100% {{ opacity: 1; }} 50% {{ opacity: 0.7; }} }}
+  h1 {{ font-size: 1.2rem; margin: 0 0 4px 0; color: #38bdf8; }}
+  .big {{ font-size: 1.8rem; font-weight: 800; margin: 4px 0; }}
+  .label {{ font-size: 0.8rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.4px; }}
+  button {{ width: 100%; padding: 14px; font-size: 1rem; font-weight: 700; border: none; border-radius: 10px; background: #0284c7; color: white; cursor: pointer; margin-top: 8px; }}
+  button.arm {{ background: #16a34a; }}
   button.sos {{ background: #dc2626; }}
+  .disclaimer {{ font-size: 0.72rem; color: #94a3b8; text-align: center; margin-top: 10px; line-height: 1.35; }}
 </style>
 </head>
 <body>
   <div class="card">
     <h1>🌊 SAGAR-AI OFFLINE SEA-PACK</h1>
-    <div class="label">Harbour: {harbour_name} | Zero-Internet Satellite GPS</div>
+    <div class="label">Harbour: {harbour_name} | Tiered IMBL Geofence (10 / 5 / 3 km)</div>
+    <button id="armBtn" class="arm" onclick="armSeaWatch()">🔔 TAP TO ARM AUDIO SIREN & KEEP SCREEN AWAKE</button>
   </div>
 
   <div id="imblCard" class="card">
-    <div class="label">IMBL Border Safety Margin (எல்லை தூரம்)</div>
+    <div class="label">Effective IMBL Margin (GPS Accuracy Adjusted)</div>
     <div id="imblDist" class="big">Waiting for GPS...</div>
-    <div id="imblStatus">Turn on Location/GPS. Works in Airplane Mode.</div>
+    <div id="imblStatus">Tap green button above before departure to unlock audio alarms.</div>
   </div>
 
   <div class="card">
     <div class="label">Target Fishing Zone ({spot['lat']:.3f}°N, {spot['lon']:.3f}°E)</div>
     <div id="pfzInfo" class="big">-- km | --°</div>
-    <div class="label" style="margin-top:10px;">Return to {harbour_name} ({harbour_lat:.3f}°N, {harbour_lon:.3f}°E)</div>
+    <div class="label" style="margin-top:8px;">Return to {harbour_name} ({harbour_lat:.3f}°N, {harbour_lon:.3f}°E)</div>
     <div id="homeInfo" class="big">-- km | --°</div>
   </div>
 
-  <button onclick="speakStatus()">🔊 நான் எங்கே இருக்கிறேன்? (Speak Tamil Status)</button>
+  <button onclick="speakStatus()">🔊 நான் எங்கே இருக்கிறேன்? (Speak Status + Test Siren)</button>
   <button class="sos" onclick="copySOS()">🆘 Copy SOS Rescue Coordinates</button>
-  <p id="gpsCoords" style="text-align:center; color:#94a3b8; font-size:0.85rem;">GPS: Searching satellites...</p>
+  <p id="gpsCoords" style="text-align:center; color:#94a3b8; font-size:0.82rem;">GPS: Searching satellites...</p>
+  <div class="disclaimer">
+    ⚠️ <strong>Advisory Only — Not for Legal Navigation.</strong> IMBL coordinates derived from 1974/1976 Indo-Sri Lanka Maritime Boundary Agreements. Always maintain visual watch &amp; Coast Guard VHF Ch. 16.
+  </div>
 
 <script>
 const IMBL = {imbl_json};
 const TARGET = {{ lat: {spot['lat']}, lon: {spot['lon']} }};
 const HOME = {{ lat: {harbour_lat}, lon: {harbour_lon} }};
-let curLat = null, curLon = null, lastImblKm = null, lastHomeKm = null, lastHomeBrg = null;
+let curLat = null, curLon = null, effImblKm = null, lastHomeKm = null, lastHomeBrg = null;
+let audioCtx = null, wakeLock = null, lastSirenTs = 0;
 
 function toRad(d) {{ return d * Math.PI / 180; }}
 function toDeg(r) {{ return (r * 180 / Math.PI + 360) % 360; }}
@@ -401,23 +410,56 @@ function minDistToIMBL(lat, lon) {{
   return minD;
 }}
 
+async function armSeaWatch() {{
+  try {{
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    playSiren(0.25);
+  }} catch (e) {{}}
+  if ('wakeLock' in navigator) {{
+    try {{ wakeLock = await navigator.wakeLock.request('screen'); }} catch (e) {{}}
+  }}
+  const btn = document.getElementById('armBtn');
+  btn.innerText = "✅ SEA-WATCH ARMED (SIREN + SCREEN WAKE LOCK ACTIVE)";
+  btn.style.background = "#0f766e";
+}}
+
+function playSiren(durationSec = 1.2) {{
+  if (!audioCtx) return;
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = 'sawtooth';
+  const now = audioCtx.currentTime;
+  osc.frequency.setValueAtTime(880, now);
+  osc.frequency.setValueAtTime(660, now + durationSec / 2);
+  gain.gain.setValueAtTime(0.35, now);
+  gain.gain.exponentialRampToValueAtTime(0.01, now + durationSec);
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start(now);
+  osc.stop(now + durationSec);
+}}
+
 function speakTamil(text) {{
   if ('speechSynthesis' in window) {{
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
-    u.lang = 'ta-IN';
+    const voices = window.speechSynthesis.getVoices();
+    const hasTamil = voices.some(v => v.lang && v.lang.toLowerCase().includes('ta'));
+    u.lang = hasTamil ? 'ta-IN' : 'en-IN';
     window.speechSynthesis.speak(u);
   }}
 }}
 
 function speakStatus() {{
+  playSiren(0.4);
   if (curLat === null) {{ alert("Waiting for satellite GPS fix..."); return; }}
-  const msg = `நீங்கள் சர்வதேச எல்லையிலிருந்து ${{lastImblKm.toFixed(1)}} கிலோமீட்டர் தொலைவில் உள்ளீர்கள். {harbour_name} துறைமுகம் ${{lastHomeKm.toFixed(1)}} கிலோமீட்டர் தொலைவில் ${{lastHomeBrg}} டிகிரி திசையில் உள்ளது.`;
+  const msg = `நீங்கள் சர்வதேச எல்லையிலிருந்து ${{effImblKm.toFixed(1)}} கிலோமீட்டர் தொலைவில் உள்ளீர்கள். {harbour_name} துறைமுகம் ${{lastHomeKm.toFixed(1)}} கிலோமீட்டர் தொலைவில் ${{lastHomeBrg}} டிகிரி திசையில் உள்ளது.`;
   speakTamil(msg);
 }}
 
 function copySOS() {{
-  const txt = curLat ? `SOS SAGAR-AI: Boat at ${{curLat.toFixed(4)}}N, ${{curLon.toFixed(4)}}E (${{lastImblKm.toFixed(1)}}km from IMBL). Need assistance.` : "GPS not locked yet.";
+  const txt = curLat ? `SOS SAGAR-AI: Boat at ${{curLat.toFixed(4)}}N, ${{curLon.toFixed(4)}}E (Eff. ${{effImblKm.toFixed(1)}}km from IMBL). Need assistance.` : "GPS not locked yet.";
   navigator.clipboard?.writeText(txt);
   alert("SOS Text Ready:\\n" + txt);
 }}
@@ -426,25 +468,44 @@ if ('geolocation' in navigator) {{
   navigator.geolocation.watchPosition(pos => {{
     curLat = pos.coords.latitude;
     curLon = pos.coords.longitude;
-    lastImblKm = minDistToIMBL(curLat, curLon);
+    const accKm = (pos.coords.accuracy || 0) / 1000.0;
+    const rawImblKm = minDistToIMBL(curLat, curLon);
+    effImblKm = Math.max(0, rawImblKm - accKm);
+
     const pfzKm = haversineKm(curLat, curLon, TARGET.lat, TARGET.lon);
     const pfzBrg = bearingDeg(curLat, curLon, TARGET.lat, TARGET.lon);
     lastHomeKm = haversineKm(curLat, curLon, HOME.lat, HOME.lon);
     lastHomeBrg = bearingDeg(curLat, curLon, HOME.lat, HOME.lon);
 
-    document.getElementById('gpsCoords').innerText = `Live GPS: ${{curLat.toFixed(4)}}°N, ${{curLon.toFixed(4)}}°E (±${{Math.round(pos.coords.accuracy)}}m)`;
-    document.getElementById('imblDist').innerText = `${{lastImblKm.toFixed(2)}} km`;
+    document.getElementById('gpsCoords').innerText = `GPS: ${{curLat.toFixed(4)}}°N, ${{curLon.toFixed(4)}}°E (±${{Math.round(pos.coords.accuracy)}}m error deducted)`;
+    document.getElementById('imblDist').innerText = `${{effImblKm.toFixed(2)}} km`;
     document.getElementById('pfzInfo').innerText = `${{pfzKm.toFixed(1)}} km | ${{pfzBrg}}°`;
     document.getElementById('homeInfo').innerText = `${{lastHomeKm.toFixed(1)}} km | ${{lastHomeBrg}}°`;
 
     const card = document.getElementById('imblCard');
-    if (lastImblKm < 3.0) {{
-      card.classList.add('danger');
-      document.getElementById('imblStatus').innerText = "⚠️ DANGER! CLOSE TO IMBL BORDER - TURN WEST NOW!";
-      speakTamil("எச்சரிக்கை! சர்வதேச கடல் எல்லைக்கு மிக அருகில் உள்ளீர்கள். உடனடியாக மேற்கு நோக்கி திரும்பவும்.");
+    card.classList.remove('warn10', 'warn5', 'danger3');
+    const nowMs = Date.now();
+
+    if (effImblKm <= 3.0) {{
+      card.classList.add('danger3');
+      document.getElementById('imblStatus').innerText = "🚨 TIER 3 DANGER (<3 km)! TURN WEST IMMEDIATELY!";
+      if (nowMs - lastSirenTs > 8000) {{
+        lastSirenTs = nowMs;
+        playSiren(1.5);
+        speakTamil("எச்சரிக்கை! சர்வதேச கடல் எல்லைக்கு மிக அருகில் உள்ளீர்கள். உடனடியாக மேற்கு நோக்கி திரும்பவும்.");
+      }}
+    }} else if (effImblKm <= 5.0) {{
+      card.classList.add('warn5');
+      document.getElementById('imblStatus').innerText = "🟠 TIER 2 CAUTION (<5 km): Prepare to turn back toward Indian waters.";
+      if (nowMs - lastSirenTs > 20000) {{
+        lastSirenTs = nowMs;
+        playSiren(0.6);
+      }}
+    }} else if (effImblKm <= 10.0) {{
+      card.classList.add('warn10');
+      document.getElementById('imblStatus').innerText = "🟡 TIER 1 ADVISORY (<10 km): Approaching IMBL buffer zone.";
     }} else {{
-      card.classList.remove('danger');
-      document.getElementById('imblStatus').innerText = "✅ Safe inside Indian Waters";
+      document.getElementById('imblStatus').innerText = "✅ Safe inside Indian Waters (>10 km buffer)";
     }}
   }}, err => {{
     document.getElementById('imblStatus').innerText = "Enable Location/GPS on your phone.";
