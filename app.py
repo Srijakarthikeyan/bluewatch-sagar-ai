@@ -278,52 +278,58 @@ def generate_radio_audio(text: str, lang: str = "ta") -> BytesIO:
     fp.seek(0)
     return fp
 
-def generate_shore_to_sea_pack(harbour_name: str, spot: dict, route_res: dict, drift_res: dict, burn_lph: float, diesel_inr: float) -> dict:
-    """Generates keypad SMS, harbour pocket slip, and round-trip INR fuel metrics."""
-    dist_km = route_res.get("distance_km", route_res.get("total_distance_km", 0.0))
-    eta_hr = route_res.get("eta_hours", route_res.get("estimated_hours", 0.0))
-    savings_pct = route_res.get("fuel_savings_pct", 0.0)
-    margin_km = route_res.get("min_imbl_margin_km", 0.0)
-    # Asymmetric round-trip fuel math (outbound current vs. opposite return current)
-    outbound_litres = eta_hr * burn_lph
-    return_factor = max(0.85, 1.0 + (savings_pct / 100.0) * 1.4)
-    return_litres = outbound_litres * return_factor
-    total_litres = outbound_litres + return_litres
-    reserve_litres = return_litres * 1.15  # 15% safety reserve for return leg
-    saved_litres = (outbound_litres / max(0.5, 1.0 - savings_pct / 100.0)) - outbound_litres
-    saved_inr = max(0.0, saved_litres * diesel_inr)
-    total_cost_inr = total_litres * diesel_inr
+def generate_shore_to_sea_pack(harbour_name: str, spot: dict, route_res: dict, drift_res: dict, fuel_res: dict) -> dict:
+    """Generates Shore-to-Sea broadcast assets: 160-char GSM ASCII SMS, VHF audio script & uncertainty-aware Pocket Slip."""
+    dist_km = route_res.get("total_distance_km", route_res.get("distance_km", 0.0))
+    eta_hr = route_res.get("eta_hours", dist_km / 14.0 if dist_km else 0.0)
+    imbl_margin = route_res.get("min_imbl_dist_km", 0.0)
 
-    # 160-character compact SMS for basic keypad phones
-    drift_warn = "DRIFT-ALERT!" if drift_res["crosses_imbl"] else "SAFE"
-    sms_text = (
-        f"SAGAR-AI {harbour_name[:10].upper()}->{spot['lat']:.2f}N,{spot['lon']:.2f}E | "
-        f"{dist_km:.0f}km | IMBL:{margin_km:.1f}km | {drift_warn} | Reserve:{reserve_litres:.0f}L"
+    # Multi-scenario 6h drift check (Nominal vs +25% wind/current surge)
+    nominal_drift_km = drift_res.get("drift_distance_km", 0.0)
+    worst_case_drift_km = nominal_drift_km * 1.25
+    nominal_safe = drift_res.get("safe_within_indian_waters", True)
+    gust_safe = nominal_safe and (worst_case_drift_km < imbl_margin)
+
+    drift_badge = "SAFE (NOMINAL & +25% GUST)" if gust_safe else ("CAUTION (+25% GUST NEAR IMBL)" if nominal_safe else "CROSSES IMBL")
+    sms_drift_tag = "SAFE-CONE" if gust_safe else ("WARN-GUST" if nominal_safe else "IMBL-RISK")
+
+    # Strict <= 160 GSM-7 ASCII characters (no Unicode so keypad phones receive 1 single SMS)
+    raw_sms = (
+        f"SAGAR-AI {harbour_name.split('(')[0].strip().upper()[:12]} "
+        f"PFZ:{spot['lat']:.2f}N,{spot['lon']:.2f}E "
+        f"DIST:{dist_km:.0f}km IMBL:{imbl_margin:.1f}km "
+        f"DRIFT6H:{sms_drift_tag} RES:{fuel_res['min_reserve_liters']:.0f}L "
+        f"[SHORE-DISPATCH ONLY]"
     )
+    sms_text = raw_sms.encode("ascii", "ignore").decode("ascii")[:160]
 
-    # Printable Harbour Master / Boat Pocket Slip
-    pocket_slip = f"""========================================
-   SAGAR-AI HARBOUR DEPARTURE SLIP
-========================================
+    pocket_slip = f"""================================================
+        SAGAR-AI HARBOUR DEPARTURE SLIP
+================================================
 Harbour       : {harbour_name}
 Target PFZ    : {spot['lat']:.3f}°N, {spot['lon']:.3f}°E
 Route Dist    : {dist_km:.1f} km (ETA: {eta_hr:.1f} hrs)
-IMBL Margin   : {margin_km:.1f} km (Indian Waters)
-6h Stall Drift: {"⚠️ CROSSES IMBL - STAY WEST" if drift_res["crosses_imbl"] else "✅ SAFE WITHIN INDIAN ZONE"}
-----------------------------------------
-FUEL & RESERVE GUARD (₹{diesel_inr:.0f}/L)
-Est. Round-Trip Fuel : {total_litres:.1f} L (₹{total_cost_inr:,.0f})
-Min Return Reserve   : {reserve_litres:.1f} L (DO NOT DROP BELOW)
-Current Assist Saved : {saved_litres:.1f} L (₹{saved_inr:,.0f})
-========================================"""
+IMBL Margin   : {imbl_margin:.1f} km (Indian Waters)
+
+6H ENGINE-STALL DRIFT UNCERTAINTY CONE:
+  Nominal Drift (+0%)  : {nominal_drift_km:.1f} km ({'SAFE' if nominal_safe else 'RISK'})
+  Surge Drift (+25%)   : {worst_case_drift_km:.1f} km ({drift_badge})
+  Data Basis           : INCOIS / NOAA Surface Vector Model
+
+FUEL & RESERVE GUARD (₹{fuel_res['diesel_price']:.0f}/L):
+  Est. Round-Trip Fuel : {fuel_res['total_fuel_liters']:.1f} L (₹{fuel_res['total_fuel_cost']:,.0f})
+  Min Return Reserve   : {fuel_res['min_reserve_liters']:.1f} L (TURN-BACK LIMIT)
+  Current Assist Saved : {fuel_res['current_saved_liters']:.1f} L (₹{fuel_res['current_saved_cost']:,.0f})
+
+CHANNELS: VHF Radio & Printed Slip valid offshore.
+(SMS valid near shore coverage only.)
+DISCLAIMER: Advisory only; not for legal navigation
+(1974/1976 Indo-Sri Lanka IMBL Agreements).
+================================================"""
 
     return {
         "sms_text": sms_text,
         "pocket_slip": pocket_slip,
-        "total_litres": total_litres,
-        "reserve_litres": reserve_litres,
-        "saved_inr": saved_inr,
-        "total_cost_inr": total_cost_inr,
     }
 def generate_offline_seapack_html(harbour_name: str, harbour_lat: float, harbour_lon: float, spot: dict, imbl_coords: list) -> str:
     """Self-contained offline HTML navigator with Tiered 10/5/3km IMBL alerts, Web Audio siren fallback, GPS accuracy buffer & Wake Lock."""
