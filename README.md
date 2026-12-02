@@ -1,48 +1,65 @@
-# 🌊 BlueWatch 2.0 — Sagar-AI Marine Intelligence & Safety Co-Pilot
+# 🌊 Sagar-AI (BlueWatch 2.0) — Last-Mile Maritime Safety & PFZ Navigation Platform
 
-[![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://bluewatch-sagar-ai-mnkbcbwc9cevrupgpvit67.streamlit.app)
-![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
-![Domain](https://img.shields.io/badge/Domain-Marine%20AI%20%26%20Geospatial%20Routing-teal)
+**Sagar-AI** is an end-to-end maritime safety, fuel optimization, and Potential Fishing Zone (PFZ) navigation platform built for small-scale fishermen operating in the **Palk Bay** and **Gulf of Mannar** regions of Tamil Nadu.
 
-**Live Public Application:** [https://bluewatch-sagar-ai-mnkbcbwc9cevrupgpvit67.streamlit.app](https://bluewatch-sagar-ai-mnkbcbwc9cevrupgpvit67.streamlit.app)
+Unlike conventional marine apps that fail once a vessel loses cellular coverage or assume every fisherman owns a smartphone, Sagar-AI bridges the **"last-mile" connectivity gap** with dual-mode tools for both **non-smartphone (keypad/VHF radio)** users and **offline smartphone** captains.
 
 ---
 
-## 🎯 Problem Statement
+## 🚀 Key Capabilities
 
-Small-scale and mechanized fishing vessels operating out of Tamil Nadu (Gulf of Mannar, Palk Bay, and the Coromandel Coast) face three critical daily challenges:
-1. **Accidental Border Crossings:** Strong surface currents and narrow maritime channels near the India–Sri Lanka **International Maritime Boundary Line (IMBL)** create high risks of inadvertent boundary drift, leading to vessel seizures and crew detentions.
-2. **High Diesel Expenditure:** Fuel accounts for over 60% of trip costs when boats search blindly for fish or navigate directly against strong coastal currents.
-3. **Marine Ecosystem Degradation:** Rising sea-surface temperatures (SST) trigger recurring coral bleaching across the Gulf of Mannar Biosphere Reserve, threatening long-term reef fisheries.
+### 1. 📡 Shore-to-Sea Broadcast Mode (Zero-Smartphone Support)
+Designed for harbour cooperatives, radio operators, and fishermen using basic feature phones:
+* **160-Character Keypad SMS Alert:** Generates a compact plain-text advisory containing target PFZ coordinates, route distance, IMBL safety margin, and 6-hour drift clearance.
+* **Bilingual VHF Radio Audio (Tamil & English `.mp3`):** Synthesizes spoken marine briefings using `gTTS` and exports ready-to-broadcast `.mp3` audio files for harbour PA loudspeakers and marine walkie-talkies.
+* **Printable Harbour Departure Pocket Slip:** Formats a structured thermal-slip summary of waypoints, boundary margins, and fuel turn-back thresholds for captains to carry onboard.
 
-**BlueWatch 2.0 (Sagar-AI)** bridges satellite oceanography and algorithmic pathfinding into a unified, zero-cost decision-support dashboard with bilingual (**English & Tamil**) operational safety briefings.
+### 2. ⛽ Asymmetric Round-Trip Fuel & Reserve Guard (₹ INR)
+Protects fishermen against mid-sea fuel exhaustion caused by opposing ocean currents:
+* **Round-Trip Diesel Cost & Volume:** Calculates total outbound and return diesel requirements in litres and **₹ INR** based on vessel burn rate (L/hr) and local Tamil Nadu diesel prices.
+* **Mandatory Turn-Back Reserve Threshold:** Computes the minimum reserve litres required to return safely against prevailing currents.
+* **Current-Assist Savings:** Quantifies fuel and cost savings achieved by riding favorable surface currents compared to straight-line routing.
+
+### 3. 🧭 1-Click "Offline Sea-Pack" (Zero-Internet Satellite GPS)
+A self-contained standalone HTML/JS navigator (`sagar_ai_offline_seapack_<harbour>.html`) downloaded at the harbour before departure:
+* **100% Offline Satellite GPS:** Uses the smartphone's built-in GPS receiver (`navigator.geolocation`) to track live coordinates, distance to the **IMBL border**, and distance/compass bearing to both the **Target Fishing Zone** and **Home Harbour**—even in Airplane Mode 30+ km offshore.
+* **Automatic Tamil Voice Geofence Siren:** Uses the offline Web Speech API (`speechSynthesis`) to flash a visual red alert and automatically speak an urgent Tamil warning aloud if the boat drifts within **3.0 km** of the International Maritime Boundary Line.
+* **1-Tap SOS Rescue Formatter:** Copies formatted distress coordinates and IMBL proximity text to the clipboard for rapid Coast Guard or harbour relay.
+
+### 4. 🛡️ Pre-Departure Drift & IMBL Geofence Intelligence
+* **6-Hour Engine-Stall Drift Simulation:** Models passive vessel drift under surface currents and winds to verify whether a disabled boat remains safely inside Indian territorial waters.
+* **IMBL Boundary Geofencing & Route Optimization:** Plots safe waypoints from Tamil Nadu harbours (Mandapam, Rameswaram, Nagapattinam, etc.) to high-probability fishing zones while maintaining a strict buffer from Sri Lankan waters.
 
 ---
 
-## 🚀 Key Features
+## 🛠️ Tech Stack
 
-### 1. 🧭 Sagar-AI Fisherman Route & IMBL Safety Co-Pilot
-* **Thermal-Front Potential Fishing Zone (PFZ) Scorer:** Computes 2D spatial Sea Surface Temperature gradients ($\vert{}\nabla \text{SST}\vert{}$) across the Bay of Bengal and Gulf of Mannar to rank high-probability upwelling/thermal-front fishing hotspots safely on the Indian side of the IMBL.
-* **Current-Aware A\* Maritime Pathfinding:** Calculates the lowest-fuel transit path from 7 major Tamil Nadu harbours (*Kasimedu, Cuddalore, Nagapattinam, Thondi, Mandapam, Rameswaram, Tuticorin*) by projecting ocean current vectors $(u_o, v_o)$ onto vessel headings while treating coastlines and a configurable IMBL safety buffer as hard geofenced obstacles.
-* **6-Hour Engine-Stall Drift Predictor:** Runs Euler Lagrangian particle integration over local surface currents to forecast where an engine-disabled vessel will drift over the next 6 hours and triggers early alerts if the trajectory crosses the IMBL.
-* **Bilingual Safety Briefings (English + தமிழ்):** Automatically translates transit distance, ETA, fuel savings, IMBL safety margin, and drift alerts into clear operational Tamil and English advisories.
-
-### 2. 🪸 Gulf of Mannar Coral Reef Thermal Stress Explorer (`BlueWatch v1`)
-* Tracks multi-year **Sea Surface Temperature (SST)**, **Coral Bleaching HotSpots**, and **Degree Heating Weeks (DHW)** against NOAA Coral Reef Watch alert thresholds (`Watch`, `Warning`, `Alert Level 1`, `Alert Level 2`).
+| Layer | Technologies |
+| :--- | :--- |
+| **Frontend & Dashboard** | Python, Streamlit |
+| **Geospatial & Drift Modeling** | NumPy, Pandas, Haversine & Vector Drift Physics |
+| **Shore-to-Sea Audio** | `gTTS` (Tamil & English Text-to-Speech MP3 Export) |
+| **Offline Deep-Sea Client** | Standalone HTML5, CSS3, Vanilla JS (`navigator.geolocation` + `Web Speech API`) |
+| **Deployment** | Streamlit Community Cloud |
 
 ---
 
-## 🏗️ System Architecture & Tech Stack
+## 💻 Local Setup & Run
 
-```text
-bluewatch-sagar-ai/
-├── app.py                      # Dual-tab Streamlit web application & Folium geospatial UI
-├── requirements.txt            # Cloud deployment dependencies
-├── data/
-│   ├── ocean_grid_cache.nc     # Cached NetCDF 0.083° coastal ocean physics grid (thetao, uo, vo)
-│   ├── processed/              # Processed SST & Degree Heating Weeks (DHW) time-series
-│   └── raw/                    # Historical Gulf of Mannar bleaching event records
-└── src/
-    ├── tn_maritime_geo.py      # Tamil Nadu harbour coordinates, IMBL polyline & signed geofence distance
-    ├── ocean_data_loader.py    # Hybrid Copernicus Marine SDK + offline synthetic coastal-physics pipeline
-    └── route_planner.py        # PFZ thermal-front scorer, Current-Aware A* router & Lagrangian drift engine
+```bash
+# 1. Clone the repository
+git clone [https://github.com/Srijakarthikeyan/bluewatch-sagar-ai.git](https://github.com/Srijakarthikeyan/bluewatch-sagar-ai.git)
+cd bluewatch-sagar-ai
+
+# 2. Create and activate a virtual environment
+python -m venv venv
+# Windows:
+venv\Scripts\activate
+# macOS/Linux:
+source venv/bin/activate
+
+# 3. Install dependencies
+pip install -r requirements.txt
+
+# 4. Launch Sagar-AI
+streamlit run app.py
