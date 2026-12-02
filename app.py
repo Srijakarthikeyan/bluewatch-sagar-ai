@@ -325,6 +325,134 @@ Current Assist Saved : {saved_litres:.1f} L (₹{saved_inr:,.0f})
         "saved_inr": saved_inr,
         "total_cost_inr": total_cost_inr,
     }
+def generate_offline_seapack_html(harbour_name: str, harbour_lat: float, harbour_lon: float, spot: dict, imbl_coords: list) -> str:
+    """Generates a self-contained offline HTML navigator using phone satellite GPS + Web Speech Tamil alerts."""
+    import json
+    imbl_json = json.dumps(imbl_coords)
+    return f"""<!DOCTYPE html>
+<html lang="ta">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sagar-AI Offline Sea-Pack | {harbour_name}</title>
+<style>
+  body {{ font-family: system-ui, sans-serif; background: #071926; color: #f0f7ff; margin: 0; padding: 16px; }}
+  .card {{ background: #0e2a3f; border-radius: 12px; padding: 16px; margin-bottom: 14px; border: 1px solid #1e4b6e; }}
+  .danger {{ background: #5c1018 !important; border-color: #ff4d5e !important; animation: pulse 1s infinite; }}
+  @keyframes pulse {{ 0%, 100% {{ opacity: 1; }} 50% {{ opacity: 0.75; }} }}
+  h1 {{ font-size: 1.25rem; margin: 0 0 6px 0; color: #38bdf8; }}
+  .big {{ font-size: 1.9rem; font-weight: 800; margin: 4px 0; }}
+  .label {{ font-size: 0.85rem; color: #94a3b8; text-transform: uppercase; }}
+  button {{ width: 100%; padding: 14px; font-size: 1.05rem; font-weight: 700; border: none; border-radius: 10px; background: #0284c7; color: white; cursor: pointer; margin-top: 8px; }}
+  button.sos {{ background: #dc2626; }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>🌊 SAGAR-AI OFFLINE SEA-PACK</h1>
+    <div class="label">Harbour: {harbour_name} | Zero-Internet Satellite GPS</div>
+  </div>
+
+  <div id="imblCard" class="card">
+    <div class="label">IMBL Border Safety Margin (எல்லை தூரம்)</div>
+    <div id="imblDist" class="big">Waiting for GPS...</div>
+    <div id="imblStatus">Turn on Location/GPS. Works in Airplane Mode.</div>
+  </div>
+
+  <div class="card">
+    <div class="label">Target Fishing Zone ({spot['lat']:.3f}°N, {spot['lon']:.3f}°E)</div>
+    <div id="pfzInfo" class="big">-- km | --°</div>
+    <div class="label" style="margin-top:10px;">Return to {harbour_name} ({harbour_lat:.3f}°N, {harbour_lon:.3f}°E)</div>
+    <div id="homeInfo" class="big">-- km | --°</div>
+  </div>
+
+  <button onclick="speakStatus()">🔊 நான் எங்கே இருக்கிறேன்? (Speak Tamil Status)</button>
+  <button class="sos" onclick="copySOS()">🆘 Copy SOS Rescue Coordinates</button>
+  <p id="gpsCoords" style="text-align:center; color:#94a3b8; font-size:0.85rem;">GPS: Searching satellites...</p>
+
+<script>
+const IMBL = {imbl_json};
+const TARGET = {{ lat: {spot['lat']}, lon: {spot['lon']} }};
+const HOME = {{ lat: {harbour_lat}, lon: {harbour_lon} }};
+let curLat = null, curLon = null, lastImblKm = null, lastHomeKm = null, lastHomeBrg = null;
+
+function toRad(d) {{ return d * Math.PI / 180; }}
+function toDeg(r) {{ return (r * 180 / Math.PI + 360) % 360; }}
+
+function haversineKm(lat1, lon1, lat2, lon2) {{
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1), dLon = toRad(lon2 - lon1);
+  const a = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLon/2)**2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}}
+
+function bearingDeg(lat1, lon1, lat2, lon2) {{
+  const y = Math.sin(toRad(lon2 - lon1)) * Math.cos(toRad(lat2));
+  const x = Math.cos(toRad(lat1))*Math.sin(toRad(lat2)) - Math.sin(toRad(lat1))*Math.cos(toRad(lat2))*Math.cos(toRad(lon2 - lon1));
+  return Math.round(toDeg(Math.atan2(y, x)));
+}}
+
+function minDistToIMBL(lat, lon) {{
+  let minD = 9999;
+  for (let i = 0; i < IMBL.length; i++) {{
+    const d = haversineKm(lat, lon, IMBL[i][0], IMBL[i][1]);
+    if (d < minD) minD = d;
+  }}
+  return minD;
+}}
+
+function speakTamil(text) {{
+  if ('speechSynthesis' in window) {{
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'ta-IN';
+    window.speechSynthesis.speak(u);
+  }}
+}}
+
+function speakStatus() {{
+  if (curLat === null) {{ alert("Waiting for satellite GPS fix..."); return; }}
+  const msg = `நீங்கள் சர்வதேச எல்லையிலிருந்து ${{lastImblKm.toFixed(1)}} கிலோமீட்டர் தொலைவில் உள்ளீர்கள். {harbour_name} துறைமுகம் ${{lastHomeKm.toFixed(1)}} கிலோமீட்டர் தொலைவில் ${{lastHomeBrg}} டிகிரி திசையில் உள்ளது.`;
+  speakTamil(msg);
+}}
+
+function copySOS() {{
+  const txt = curLat ? `SOS SAGAR-AI: Boat at ${{curLat.toFixed(4)}}N, ${{curLon.toFixed(4)}}E (${{lastImblKm.toFixed(1)}}km from IMBL). Need assistance.` : "GPS not locked yet.";
+  navigator.clipboard?.writeText(txt);
+  alert("SOS Text Ready:\\n" + txt);
+}}
+
+if ('geolocation' in navigator) {{
+  navigator.geolocation.watchPosition(pos => {{
+    curLat = pos.coords.latitude;
+    curLon = pos.coords.longitude;
+    lastImblKm = minDistToIMBL(curLat, curLon);
+    const pfzKm = haversineKm(curLat, curLon, TARGET.lat, TARGET.lon);
+    const pfzBrg = bearingDeg(curLat, curLon, TARGET.lat, TARGET.lon);
+    lastHomeKm = haversineKm(curLat, curLon, HOME.lat, HOME.lon);
+    lastHomeBrg = bearingDeg(curLat, curLon, HOME.lat, HOME.lon);
+
+    document.getElementById('gpsCoords').innerText = `Live GPS: ${{curLat.toFixed(4)}}°N, ${{curLon.toFixed(4)}}°E (±${{Math.round(pos.coords.accuracy)}}m)`;
+    document.getElementById('imblDist').innerText = `${{lastImblKm.toFixed(2)}} km`;
+    document.getElementById('pfzInfo').innerText = `${{pfzKm.toFixed(1)}} km | ${{pfzBrg}}°`;
+    document.getElementById('homeInfo').innerText = `${{lastHomeKm.toFixed(1)}} km | ${{lastHomeBrg}}°`;
+
+    const card = document.getElementById('imblCard');
+    if (lastImblKm < 3.0) {{
+      card.classList.add('danger');
+      document.getElementById('imblStatus').innerText = "⚠️ DANGER! CLOSE TO IMBL BORDER - TURN WEST NOW!";
+      speakTamil("எச்சரிக்கை! சர்வதேச கடல் எல்லைக்கு மிக அருகில் உள்ளீர்கள். உடனடியாக மேற்கு நோக்கி திரும்பவும்.");
+    }} else {{
+      card.classList.remove('danger');
+      document.getElementById('imblStatus').innerText = "✅ Safe inside Indian Waters";
+    }}
+  }}, err => {{
+    document.getElementById('imblStatus').innerText = "Enable Location/GPS on your phone.";
+  }}, {{ enableHighAccuracy: true, maximumAge: 3000 }});
+}}
+</script>
+</body>
+</html>"""
 # ---------- Main app ----------
 def main():
     check_files()
@@ -462,6 +590,18 @@ def main():
                     file_name=f"sagar_ai_tamil_vhf_{harbour_name.lower().replace(' ', '_')}.mp3",
                     mime="audio/mp3",
                     )
+                    st.download_button(
+                    label="🧭 Download Offline Sea-Pack (Zero-Internet GPS HTML)",
+                    data=generate_offline_seapack_html(
+                        harbour_name,
+                        harbour_lat,
+                        harbour_lon,
+                        selected_spot,
+                        IMBL_COORDINATES,
+                    ),
+                    file_name=f"sagar_ai_offline_seapack_{harbour_name.lower().replace(' ', '_')}.html",
+                    mime="text/html",
+                )
         with s2:
                     st.markdown("**🧾 Harbour Cooperative Pocket Slip (Printable)**")
                     st.code(shore_pack["pocket_slip"], language="text")
