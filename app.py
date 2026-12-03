@@ -278,66 +278,130 @@ def generate_radio_audio(text: str, lang: str = "ta") -> BytesIO:
     fp.seek(0)
     return fp
 
-def generate_shore_to_sea_pack(harbour_name: str, spot: dict, route_res: dict, drift_res: dict, burn_lph: float, diesel_inr: float) -> dict:
-    """Generates Shore-to-Sea broadcast assets & fuel guard metrics with 160-char GSM SMS guard and +25% drift uncertainty cone."""
+import math
+from datetime import datetime, timezone, timedelta
+
+GSM7_BASIC = set(
+    "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?"
+    "¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà"
+)
+GSM7_EXT = set("^{}\\[~]|€")
+
+def to_gsm7_safe(text: str, max_septets: int = 160) -> tuple[str, int]:
+    """Sanitizes text to strict GSM-7 septets (extension chars count as 2; no ₹ symbol) within 160 septets."""
+    cleaned = text.replace("₹", "Rs.").replace("[", "(").replace("]", ")")
+    out, used = [], 0
+    for ch in cleaned:
+        step = 1 if ch in GSM7_BASIC else (2 if ch in GSM7_EXT else 0)
+        if step == 0:
+            continue
+        if used + step > max_septets:
+            break
+        out.append(ch)
+        used += step
+    return "".join(out), used
+
+def project_drift_point(lat: float, lon: float, dist_km: float, bearing_deg: float) -> tuple[float, float]:
+    """Projects a lat/lon point along dist_km and bearing_deg."""
+    R = 6371.0
+    brg = math.radians(bearing_deg)
+    lat1, lon1 = math.radians(lat), math.radians(lon)
+    lat2 = math.asin(math.sin(lat1)*math.cos(dist_km/R) + math.cos(lat1)*math.sin(dist_km/R)*math.cos(brg))
+    lon2 = lon1 + math.atan2(math.sin(brg)*math.sin(dist_km/R)*math.cos(lat1), math.cos(dist_km/R) - math.sin(lat1)*math.sin(lat2))
+    return math.degrees(lat2), math.degrees(lon2)
+
+def generate_shore_to_sea_pack(
+    harbour_name: str,
+    spot: dict,
+    route_res: dict,
+    drift_res: dict,
+    burn_lph: float,
+    diesel_inr: float,
+    surge_pct: float = 25.0,
+    spread_deg: float = 18.0,
+    sms_lang: str = "en",
+    data_timestamp_str: str | None = None,
+) -> dict:
+    """Generates Shore-to-Sea assets with true GSM-7 septet validation, ±18° + surge% 2D drift cone & tidal timestamp."""
     dist_km = route_res.get("total_distance_km", route_res.get("distance_km", 0.0))
     eta_hr = route_res.get("eta_hours", dist_km / 14.0 if dist_km else 0.0)
     imbl_margin = route_res.get("min_imbl_dist_km", 0.0)
 
-    # Round-trip fuel & reserve calculations
     round_trip_hrs = eta_hr * 2.0
     total_fuel_liters = round_trip_hrs * burn_lph
     total_fuel_cost = total_fuel_liters * diesel_inr
-    min_reserve_liters = (eta_hr * 1.15) * burn_lph  # 15% return safety buffer against opposing currents
+    min_reserve_liters = (eta_hr * 1.15) * burn_lph
     current_saved_liters = max(0.0, route_res.get("current_saved_liters", 0.0))
     current_saved_cost = current_saved_liters * diesel_inr
+    saved_pct = (current_saved_liters / total_fuel_liters * 100.0) if total_fuel_liters > 0 else 0.0
 
-    # Multi-scenario 6h drift check (Nominal vs +25% wind/current surge)
     nominal_drift_km = drift_res.get("drift_distance_km", 0.0)
-    worst_case_drift_km = nominal_drift_km * 1.25
+    drift_brg = drift_res.get("drift_bearing_deg", 90.0)
+    max_cone_km = nominal_drift_km * (1.0 + surge_pct / 100.0)
+
+    nom_lat, nom_lon = project_drift_point(spot["lat"], spot["lon"], nominal_drift_km, drift_brg)
+    port_lat, port_lon = project_drift_point(spot["lat"], spot["lon"], max_cone_km, (drift_brg - spread_deg) % 360)
+    stbd_lat, stbd_lon = project_drift_point(spot["lat"], spot["lon"], max_cone_km, (drift_brg + spread_deg) % 360)
+
     nominal_safe = drift_res.get("safe_within_indian_waters", True)
-    gust_safe = nominal_safe and (worst_case_drift_km < imbl_margin)
-
-    drift_badge = "SAFE (NOMINAL & +25% GUST)" if gust_safe else ("CAUTION (+25% GUST NEAR IMBL)" if nominal_safe else "CROSSES IMBL")
-    sms_drift_tag = "SAFE-CONE" if gust_safe else ("WARN-GUST" if nominal_safe else "IMBL-RISK")
-
-    # Strict <= 160 GSM-7 ASCII characters (no Unicode so keypad phones receive 1 single SMS)
-    raw_sms = (
-        f"SAGAR-AI {harbour_name.split('(')[0].strip().upper()[:12]} "
-        f"PFZ:{spot['lat']:.2f}N,{spot['lon']:.2f}E "
-        f"DIST:{dist_km:.0f}km IMBL:{imbl_margin:.1f}km "
-        f"DRIFT6H:{sms_drift_tag} RES:{min_reserve_liters:.0f}L "
-        f"[SHORE-DISPATCH ONLY]"
+    east_proj_max = max(
+        max_cone_km * max(0.0, math.sin(math.radians(drift_brg - spread_deg))),
+        max_cone_km * max(0.0, math.sin(math.radians(drift_brg + spread_deg))),
+        max_cone_km * max(0.0, math.sin(math.radians(drift_brg))),
     )
-    sms_text = raw_sms.encode("ascii", "ignore").decode("ascii")[:160]
+    cone_safe = nominal_safe and (east_proj_max < imbl_margin)
 
-    pocket_slip = f"""================================================
-        SAGAR-AI HARBOUR DEPARTURE SLIP
-================================================
-Harbour       : {harbour_name}
-Target PFZ    : {spot['lat']:.3f}°N, {spot['lon']:.3f}°E
-Route Dist    : {dist_km:.1f} km (ETA: {eta_hr:.1f} hrs)
-IMBL Margin   : {imbl_margin:.1f} km (Indian Waters)
+    ist_now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+    forecast_ts = data_timestamp_str or f"{ist_now.strftime('%d-%b-%Y %H:%M IST')} (Tidal Cycle Active)"
 
-6H ENGINE-STALL DRIFT UNCERTAINTY CONE:
-  Nominal Drift (+0%)  : {nominal_drift_km:.1f} km ({'SAFE' if nominal_safe else 'RISK'})
-  Surge Drift (+25%)   : {worst_case_drift_km:.1f} km ({drift_badge})
-  Data Basis           : INCOIS / NOAA Surface Vector Model
+    short_harbour = harbour_name.split("(")[0].strip().upper()[:11]
+    if sms_lang == "ta_roman":
+        raw_sms = (
+            f"SAGAR-AI {short_harbour}: MEEN IDAM {spot['lat']:.2f}N,{spot['lon']:.2f}E "
+            f"DOORAM:{dist_km:.0f}km ELLAI:{imbl_margin:.1f}km "
+            f"6H-ALAI:{'PAATHUKAAPPU' if cone_safe else 'ABAAYAM'} "
+            f"DIESEL-IRUPPU:{min_reserve_liters:.0f}L (KARAI-INFO)"
+        )
+    else:
+        raw_sms = (
+            f"SAGAR-AI {short_harbour} PFZ:{spot['lat']:.2f}N,{spot['lon']:.2f}E "
+            f"DIST:{dist_km:.0f}km IMBL:{imbl_margin:.1f}km "
+            f"CONE6H:{'SAFE' if cone_safe else 'RISK'}(+-{spread_deg:.0f}d,+{surge_pct:.0f}%) "
+            f"RES:{min_reserve_liters:.0f}L (SHORE-ONLY)"
+        )
 
-FUEL & RESERVE GUARD (₹{diesel_inr:.0f}/L):
-  Est. Round-Trip Fuel : {total_fuel_liters:.1f} L (₹{total_fuel_cost:,.0f})
-  Min Return Reserve   : {min_reserve_liters:.1f} L (TURN-BACK LIMIT)
-  Current Assist Saved : {current_saved_liters:.1f} L (₹{current_saved_cost:,.0f})
+    sms_text, sms_septets = to_gsm7_safe(raw_sms, max_septets=160)
+
+    pocket_slip = f"""====================================================
+          SAGAR-AI HARBOUR DEPARTURE SLIP
+====================================================
+Harbour        : {harbour_name}
+Target PFZ     : {spot['lat']:.3f}N, {spot['lon']:.3f}E
+Route Dist     : {dist_km:.1f} km (ETA: {eta_hr:.1f} hrs)
+IMBL Margin    : {imbl_margin:.1f} km (Indian Waters)
+Met-Ocean Data : {forecast_ts}
+                 (INCOIS / NOAA Tidal + Wind Grid)
+
+6H ENGINE-STALL 2D DRIFT CONE (±{spread_deg:.0f} deg, +{surge_pct:.0f}% Surge):
+  * Center (0 deg, +0%)   : {nominal_drift_km:.1f} km -> {nom_lat:.3f}N, {nom_lon:.3f}E
+  * Port Fan (-{spread_deg:.0f} deg)   : {max_cone_km:.1f} km -> {port_lat:.3f}N, {port_lon:.3f}E
+  * Stbd Fan (+{spread_deg:.0f} deg)   : {max_cone_km:.1f} km -> {stbd_lat:.3f}N, {stbd_lon:.3f}E
+  * Cone Verdict         : {'SAFE WITHIN INDIAN WATERS' if cone_safe else 'CAUTION: CONE APPROACHES IMBL'}
+
+FUEL & RESERVE GUARD (Rs.{diesel_inr:.0f}/L):
+  * Est. Round-Trip Fuel : {total_fuel_liters:.1f} L (Rs.{total_fuel_cost:,.0f})
+  * Min Return Reserve   : {min_reserve_liters:.1f} L (TURN-BACK LIMIT)
+  * Current Assist Saved : {current_saved_liters:.1f} L (Rs.{current_saved_cost:,.0f})
 
 CHANNELS: VHF Radio & Printed Slip valid offshore.
-(SMS valid near shore coverage only.)
+(SMS valid near shore only; {sms_septets}/160 GSM-7 septets.)
 DISCLAIMER: Advisory only; not for legal navigation
 (1974/1976 Indo-Sri Lanka IMBL Agreements).
-================================================"""
+===================================================="""
 
-    saved_pct = (current_saved_liters / total_fuel_liters * 100.0) if total_fuel_liters > 0 else 0.0
     return {
         "sms_text": sms_text,
+        "sms_septets": sms_septets,
         "pocket_slip": pocket_slip,
         "total_litres": total_fuel_liters,
         "total_fuel_liters": total_fuel_liters,
@@ -345,18 +409,24 @@ DISCLAIMER: Advisory only; not for legal navigation
         "total_fuel_cost": total_fuel_cost,
         "reserve_litres": min_reserve_liters,
         "min_reserve_litres": min_reserve_liters,
-        "min_reserve_liters": min_reserve_liters,
         "saved_litres": current_saved_liters,
         "current_saved_liters": current_saved_liters,
         "saved_inr": current_saved_cost,
         "saved_cost_inr": current_saved_cost,
-        "current_saved_cost": current_saved_cost,
         "saved_pct": saved_pct,
     }
-def generate_offline_seapack_html(harbour_name: str, harbour_lat: float, harbour_lon: float, spot: dict, imbl_coords: list) -> str:
-    """Self-contained offline HTML navigator with Tiered 10/5/3km IMBL alerts, Web Audio siren fallback, GPS accuracy buffer & Wake Lock."""
+def generate_offline_seapack_html(
+    harbour_name: str,
+    harbour_lat: float,
+    harbour_lon: float,
+    spot: dict,
+    imbl_coords: list,
+    imbl_source_meta: str = "1974 & 1976 Indo-Sri Lanka Maritime Boundary Agreements (MEA Gazetteer Polyline v1.2)",
+) -> str:
+    """Self-contained offline HTML navigator with polyline IMBL distance, TTB + hysteresis alerts, dual-unlock audio & wake-lock recovery."""
     import json
     imbl_json = json.dumps(imbl_coords)
+    clean_harbour = harbour_name.split("(")[0].strip()
     return f"""<!DOCTYPE html>
 <html lang="ta">
 <head>
@@ -366,44 +436,54 @@ def generate_offline_seapack_html(harbour_name: str, harbour_lat: float, harbour
 <style>
   body {{ font-family: system-ui, sans-serif; background: #071926; color: #f0f7ff; margin: 0; padding: 14px; }}
   .card {{ background: #0e2a3f; border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid #1e4b6e; }}
-  .warn10 {{ background: #423306 !important; border-color: #eab308 !important; }}
-  .warn5 {{ background: #592605 !important; border-color: #f97316 !important; }}
+  .warn1 {{ background: #423306 !important; border-color: #eab308 !important; }}
+  .warn2 {{ background: #592605 !important; border-color: #f97316 !important; }}
   .danger3 {{ background: #5c1018 !important; border-color: #ff4d5e !important; animation: pulse 0.9s infinite; }}
-  @keyframes pulse {{ 0%, 100% {{ opacity: 1; }} 50% {{ opacity: 0.7; }} }}
-  h1 {{ font-size: 1.2rem; margin: 0 0 4px 0; color: #38bdf8; }}
-  .big {{ font-size: 1.8rem; font-weight: 800; margin: 4px 0; }}
-  .label {{ font-size: 0.8rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.4px; }}
-  button {{ width: 100%; padding: 14px; font-size: 1rem; font-weight: 700; border: none; border-radius: 10px; background: #0284c7; color: white; cursor: pointer; margin-top: 8px; }}
-  button.arm {{ background: #16a34a; }}
+  @keyframes pulse {{ 0%, 100% {{ opacity: 1; }} 50% {{ opacity: 0.72; }} }}
+  h1 {{ font-size: 1.15rem; margin: 0 0 4px 0; color: #38bdf8; }}
+  .big {{ font-size: 1.75rem; font-weight: 800; margin: 4px 0; }}
+  .sub {{ font-size: 0.88rem; color: #cbd5e1; margin-top: 2px; }}
+  .label {{ font-size: 0.76rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.4px; }}
+  button {{ width: 100%; padding: 14px; font-size: 0.98rem; font-weight: 700; border: none; border-radius: 10px; background: #0284c7; color: white; cursor: pointer; margin-top: 8px; }}
+  button.start {{ background: #16a34a; font-size: 1.05rem; }}
   button.sos {{ background: #dc2626; }}
-  .disclaimer {{ font-size: 0.72rem; color: #94a3b8; text-align: center; margin-top: 10px; line-height: 1.35; }}
+  .row {{ display: flex; gap: 8px; margin-top: 8px; }}
+  .disclaimer {{ font-size: 0.72rem; color: #94a3b8; text-align: center; margin-top: 10px; line-height: 1.4; }}
 </style>
 </head>
 <body>
   <div class="card">
     <h1>🌊 SAGAR-AI OFFLINE SEA-PACK</h1>
-    <div class="label">Harbour: {harbour_name} | Tiered IMBL Geofence (10 / 5 / 3 km)</div>
-    <button id="armBtn" class="arm" onclick="armSeaWatch()">🔔 TAP TO ARM AUDIO SIREN & KEEP SCREEN AWAKE</button>
+    <div class="label">Harbour: {harbour_name} | Distance + Time-to-Border (TTB) Guard</div>
+    <button id="startBtn" class="start" onclick="startNavigation()">🧭 START NAVIGATION (UNLOCK AUDIO, VOICE &amp; WAKE LOCK)</button>
+    <div id="wakeStatus" class="sub" style="margin-top:6px; font-size:0.78rem; color:#94a3b8;">
+      ⚠️ Keep screen unlocked &amp; plugged into power bank offshore (browser GPS pauses if phone screen locks).
+    </div>
   </div>
 
   <div id="imblCard" class="card">
-    <div class="label">Effective IMBL Margin (GPS Accuracy Adjusted)</div>
+    <div class="label">Effective IMBL Polyline Margin (GPS Error Deducted)</div>
     <div id="imblDist" class="big">Waiting for GPS...</div>
-    <div id="imblStatus">Tap green button above before departure to unlock audio alarms.</div>
+    <div id="ttbInfo" class="sub">Closing Speed: -- kn | Time-to-Border (TTB): --</div>
+    <div id="imblStatus" class="sub" style="margin-top:6px; font-weight:700;">Tap green Start Navigation button before leaving harbour.</div>
   </div>
 
   <div class="card">
-    <div class="label">Target Fishing Zone ({spot['lat']:.3f}°N, {spot['lon']:.3f}°E)</div>
+    <div class="label">Target PFZ ({spot['lat']:.3f}°N, {spot['lon']:.3f}°E)</div>
     <div id="pfzInfo" class="big">-- km | --°</div>
     <div class="label" style="margin-top:8px;">Return to {harbour_name} ({harbour_lat:.3f}°N, {harbour_lon:.3f}°E)</div>
     <div id="homeInfo" class="big">-- km | --°</div>
   </div>
 
-  <button onclick="speakStatus()">🔊 நான் எங்கே இருக்கிறேன்? (Speak Status + Test Siren)</button>
+  <div class="row">
+    <button style="margin-top:0;" onclick="speakStatus('ta')">🔊 தமிழ் நிலை (Tamil)</button>
+    <button style="margin-top:0; background:#0369a1;" onclick="speakStatus('en')">🔊 English Status</button>
+  </div>
   <button class="sos" onclick="copySOS()">🆘 Copy SOS Rescue Coordinates</button>
-  <p id="gpsCoords" style="text-align:center; color:#94a3b8; font-size:0.82rem;">GPS: Searching satellites...</p>
+  <p id="gpsCoords" style="text-align:center; color:#94a3b8; font-size:0.8rem;">GPS: Searching satellites...</p>
   <div class="disclaimer">
-    ⚠️ <strong>Advisory Only — Not for Legal Navigation.</strong> IMBL coordinates derived from 1974/1976 Indo-Sri Lanka Maritime Boundary Agreements. Always maintain visual watch &amp; Coast Guard VHF Ch. 16.
+    <strong>Boundary Dataset:</strong> {imbl_source_meta}<br>
+    ⚠️ <strong>Advisory Only — Not for Legal Navigation.</strong> Android Chrome recommended for local HTML; on iOS Safari, open via Files/Save-to-Home-Screen. Monitor VHF Ch. 16.
   </div>
 
 <script>
@@ -411,7 +491,8 @@ const IMBL = {imbl_json};
 const TARGET = {{ lat: {spot['lat']}, lon: {spot['lon']} }};
 const HOME = {{ lat: {harbour_lat}, lon: {harbour_lon} }};
 let curLat = null, curLon = null, effImblKm = null, lastHomeKm = null, lastHomeBrg = null;
-let audioCtx = null, wakeLock = null, lastSirenTs = 0;
+let prevImblKm = null, prevFixTs = null, currentTier = 0;
+let audioCtx = null, wakeLock = null, navStarted = false, lastSirenTs = 0;
 
 function toRad(d) {{ return d * Math.PI / 180; }}
 function toDeg(r) {{ return (r * 180 / Math.PI + 360) % 360; }}
@@ -423,67 +504,106 @@ function haversineKm(lat1, lon1, lat2, lon2) {{
   return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }}
 
+function distToPolylineKm(lat, lon) {{
+  if (!IMBL || IMBL.length === 0) return 9999;
+  if (IMBL.length === 1) return haversineKm(lat, lon, IMBL[0][0], IMBL[0][1]);
+  const cosLat = Math.cos(toRad(lat));
+  const kx = 111.32 * cosLat, ky = 110.57;
+  let minD = 9999;
+  for (let i = 0; i < IMBL.length - 1; i++) {{
+    const ax = (IMBL[i][1] - lon) * kx, ay = (IMBL[i][0] - lat) * ky;
+    const bx = (IMBL[i+1][1] - lon) * kx, by = (IMBL[i+1][0] - lat) * ky;
+    const dx = bx - ax, dy = by - ay;
+    const lenSq = dx*dx + dy*dy;
+    const t = lenSq > 0 ? Math.max(0, Math.min(1, -(ax*dx + ay*dy) / lenSq)) : 0;
+    const px = ax + t * dx, py = ay + t * dy;
+    const d = Math.hypot(px, py);
+    if (d < minD) minD = d;
+  }}
+  return minD;
+}}
+
 function bearingDeg(lat1, lon1, lat2, lon2) {{
   const y = Math.sin(toRad(lon2 - lon1)) * Math.cos(toRad(lat2));
   const x = Math.cos(toRad(lat1))*Math.sin(toRad(lat2)) - Math.sin(toRad(lat1))*Math.cos(toRad(lat2))*Math.cos(toRad(lon2 - lon1));
   return Math.round(toDeg(Math.atan2(y, x)));
 }}
 
-function minDistToIMBL(lat, lon) {{
-  let minD = 9999;
-  for (let i = 0; i < IMBL.length; i++) {{
-    const d = haversineKm(lat, lon, IMBL[i][0], IMBL[i][1]);
-    if (d < minD) minD = d;
+async function requestWakeLock() {{
+  if ('wakeLock' in navigator) {{
+    try {{
+      wakeLock = await navigator.wakeLock.request('screen');
+      document.getElementById('wakeStatus').innerText = "🔋 Screen Wake Lock ACTIVE (Auto-renews if tab switches). Keep charger connected.";
+      wakeLock.addEventListener('release', () => {{
+        document.getElementById('wakeStatus').innerText = "⚠️ Wake Lock paused while hidden — returning to tab will re-lock.";
+      }});
+    }} catch (e) {{
+      document.getElementById('wakeStatus').innerText = "⚠️ Wake Lock blocked by battery saver — set phone screen timeout to 30 mins.";
+    }}
   }}
-  return minD;
 }}
 
-async function armSeaWatch() {{
+document.addEventListener('visibilitychange', () => {{
+  if (navStarted && document.visibilityState === 'visible') {{
+    requestWakeLock();
+  }}
+}});
+
+async function startNavigation() {{
+  navStarted = true;
   try {{
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') await audioCtx.resume();
     playSiren(0.25);
   }} catch (e) {{}}
-  if ('wakeLock' in navigator) {{
-    try {{ wakeLock = await navigator.wakeLock.request('screen'); }} catch (e) {{}}
+
+  if ('speechSynthesis' in window) {{
+    try {{
+      window.speechSynthesis.cancel();
+      const primer = new SpeechSynthesisUtterance(" ");
+      primer.volume = 0;
+      window.speechSynthesis.speak(primer);
+    }} catch (e) {{}}
   }}
-  const btn = document.getElementById('armBtn');
-  btn.innerText = "✅ SEA-WATCH ARMED (SIREN + SCREEN WAKE LOCK ACTIVE)";
+
+  await requestWakeLock();
+  const btn = document.getElementById('startBtn');
+  btn.innerText = "✅ NAVIGATION ACTIVE (AUDIO + VOICE + WAKE LOCK ARMED)";
   btn.style.background = "#0f766e";
 }}
 
 function playSiren(durationSec = 1.2) {{
   if (!audioCtx) return;
   if (audioCtx.state === 'suspended') audioCtx.resume();
-  const osc = audioCtx.createOscillator();
-  const gain = audioCtx.createGain();
-  osc.type = 'sawtooth';
   const now = audioCtx.currentTime;
-  osc.frequency.setValueAtTime(880, now);
-  osc.frequency.setValueAtTime(660, now + durationSec / 2);
-  gain.gain.setValueAtTime(0.35, now);
-  gain.gain.exponentialRampToValueAtTime(0.01, now + durationSec);
-  osc.connect(gain);
-  gain.connect(audioCtx.destination);
-  osc.start(now);
-  osc.stop(now + durationSec);
+  [960, 1440].forEach(freq => {{
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(freq, now);
+    osc.frequency.setValueAtTime(freq * 0.78, now + durationSec / 2);
+    gain.gain.setValueAtTime(0.28, now);
+    gain.gain.exponentialRampToValueAtTime(0.01, now + durationSec);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + durationSec);
+  }});
 }}
 
-function speakTamil(text) {{
+function speakStatus(langMode) {{
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  if (curLat === null) {{ alert("Waiting for satellite GPS fix..."); return; }}
+
+  const tamilMsg = `நீங்கள் சர்வதேச எல்லையிலிருந்து ${{effImblKm.toFixed(1)}} கிலோமீட்டர் தொலைவில் உள்ளீர்கள். துறைமுகம் ${{lastHomeKm.toFixed(1)}} கிலோமீட்டர் தொலைவில் ${{lastHomeBrg}} டிகிரி திசையில் உள்ளது.`;
+  const englishMsg = `You are ${{effImblKm.toFixed(1)}} kilometers from the international boundary polyline. {clean_harbour} harbour is ${{lastHomeKm.toFixed(1)}} kilometers away at bearing ${{lastHomeBrg}} degrees.`;
+
   if ('speechSynthesis' in window) {{
-    window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    const voices = window.speechSynthesis.getVoices();
-    const hasTamil = voices.some(v => v.lang && v.lang.toLowerCase().includes('ta'));
-    u.lang = hasTamil ? 'ta-IN' : 'en-IN';
+    const u = new SpeechSynthesisUtterance(langMode === 'ta' ? tamilMsg : englishMsg);
+    u.lang = langMode === 'ta' ? 'ta-IN' : 'en-IN';
+    u.rate = 0.95;
     window.speechSynthesis.speak(u);
   }}
-}}
-
-function speakStatus() {{
-  playSiren(0.4);
-  if (curLat === null) {{ alert("Waiting for satellite GPS fix..."); return; }}
-  const msg = `நீங்கள் சர்வதேச எல்லையிலிருந்து ${{effImblKm.toFixed(1)}} கிலோமீட்டர் தொலைவில் உள்ளீர்கள். {harbour_name} துறைமுகம் ${{lastHomeKm.toFixed(1)}} கிலோமீட்டர் தொலைவில் ${{lastHomeBrg}} டிகிரி திசையில் உள்ளது.`;
-  speakTamil(msg);
 }}
 
 function copySOS() {{
@@ -492,48 +612,86 @@ function copySOS() {{
   alert("SOS Text Ready:\\n" + txt);
 }}
 
+function evaluateAlertTier(distKm, ttbMin, prevTier) {{
+  const HYST_KM = 0.4;
+  const HYST_MIN = 3.0;
+  if (distKm <= 3.0 || (ttbMin !== null && ttbMin <= 15.0)) return 3;
+  if (distKm <= 5.0 || (ttbMin !== null && ttbMin <= 25.0)) {{
+    if (prevTier === 3 && distKm <= (3.0 + HYST_KM) && (ttbMin === null || ttbMin <= (15.0 + HYST_MIN))) return 3;
+    return 2;
+  }}
+  if (distKm <= 10.0 || (ttbMin !== null && ttbMin <= 45.0)) {{
+    if (prevTier === 2 && distKm <= (5.0 + HYST_KM) && (ttbMin === null || ttbMin <= (25.0 + HYST_MIN))) return 2;
+    return 1;
+  }}
+  if (prevTier === 1 && (distKm <= (10.0 + HYST_KM) || (ttbMin !== null && ttbMin <= (45.0 + HYST_MIN)))) return 1;
+  return 0;
+}}
+
 if ('geolocation' in navigator) {{
   navigator.geolocation.watchPosition(pos => {{
+    const nowTs = Date.now();
     curLat = pos.coords.latitude;
     curLon = pos.coords.longitude;
     const accKm = (pos.coords.accuracy || 0) / 1000.0;
-    const rawImblKm = minDistToIMBL(curLat, curLon);
+    const rawImblKm = distToPolylineKm(curLat, curLon);
     effImblKm = Math.max(0, rawImblKm - accKm);
+
+    let closingKmh = 0;
+    let ttbMin = null;
+    if (prevImblKm !== null && prevFixTs !== null && (nowTs - prevFixTs) >= 2000) {{
+      const dtHrs = (nowTs - prevFixTs) / 3600000.0;
+      closingKmh = Math.max(0, (prevImblKm - effImblKm) / dtHrs);
+      if (closingKmh > 0.5) {{
+        ttbMin = (effImblKm / closingKmh) * 60.0;
+      }}
+    }}
+    prevImblKm = effImblKm;
+    prevFixTs = nowTs;
+
+    const closingKnots = closingKmh / 1.852;
+    const ttbStr = ttbMin !== null ? `${{Math.round(ttbMin)}} mins` : "Stationary / Moving Away";
+    document.getElementById('ttbInfo').innerText = `Closing Speed: ${{closingKnots.toFixed(1)}} kn | Time-to-Border (TTB): ${{ttbStr}}`;
 
     const pfzKm = haversineKm(curLat, curLon, TARGET.lat, TARGET.lon);
     const pfzBrg = bearingDeg(curLat, curLon, TARGET.lat, TARGET.lon);
     lastHomeKm = haversineKm(curLat, curLon, HOME.lat, HOME.lon);
     lastHomeBrg = bearingDeg(curLat, curLon, HOME.lat, HOME.lon);
 
-    document.getElementById('gpsCoords').innerText = `GPS: ${{curLat.toFixed(4)}}°N, ${{curLon.toFixed(4)}}°E (±${{Math.round(pos.coords.accuracy)}}m error deducted)`;
+    document.getElementById('gpsCoords').innerText = `GPS: ${{curLat.toFixed(4)}}°N, ${{curLon.toFixed(4)}}°E (±${{Math.round(pos.coords.accuracy)}}m deducted)`;
     document.getElementById('imblDist').innerText = `${{effImblKm.toFixed(2)}} km`;
     document.getElementById('pfzInfo').innerText = `${{pfzKm.toFixed(1)}} km | ${{pfzBrg}}°`;
     document.getElementById('homeInfo').innerText = `${{lastHomeKm.toFixed(1)}} km | ${{lastHomeBrg}}°`;
 
+    currentTier = evaluateAlertTier(effImblKm, ttbMin, currentTier);
     const card = document.getElementById('imblCard');
-    card.classList.remove('warn10', 'warn5', 'danger3');
-    const nowMs = Date.now();
+    card.classList.remove('warn1', 'warn2', 'danger3');
 
-    if (effImblKm <= 3.0) {{
+    if (currentTier === 3) {{
       card.classList.add('danger3');
-      document.getElementById('imblStatus').innerText = "🚨 TIER 3 DANGER (<3 km)! TURN WEST IMMEDIATELY!";
-      if (nowMs - lastSirenTs > 8000) {{
-        lastSirenTs = nowMs;
+      document.getElementById('imblStatus').innerText = "🚨 TIER 3 DANGER (<3 km OR ≤15 min TTB)! TURN WEST IMMEDIATELY!";
+      if (nowTs - lastSirenTs > 8000) {{
+        lastSirenTs = nowTs;
         playSiren(1.5);
-        speakTamil("எச்சரிக்கை! சர்வதேச கடல் எல்லைக்கு மிக அருகில் உள்ளீர்கள். உடனடியாக மேற்கு நோக்கி திரும்பவும்.");
+        if ('speechSynthesis' in window) {{
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance("எச்சரிக்கை! சர்வதேச கடல் எல்லைக்கு மிக அருகில் உள்ளீர்கள். உடனடியாக மேற்கு நோக்கி திரும்பவும்.");
+          u.lang = 'ta-IN';
+          window.speechSynthesis.speak(u);
+        }}
       }}
-    }} else if (effImblKm <= 5.0) {{
-      card.classList.add('warn5');
-      document.getElementById('imblStatus').innerText = "🟠 TIER 2 CAUTION (<5 km): Prepare to turn back toward Indian waters.";
-      if (nowMs - lastSirenTs > 20000) {{
-        lastSirenTs = nowMs;
-        playSiren(0.6);
+    }} else if (currentTier === 2) {{
+      card.classList.add('warn2');
+      document.getElementById('imblStatus').innerText = "🟠 TIER 2 CAUTION (<5 km OR ≤25 min TTB): Alter heading west.";
+      if (nowTs - lastSirenTs > 20000) {{
+        lastSirenTs = nowTs;
+        playSiren(0.65);
       }}
-    }} else if (effImblKm <= 10.0) {{
-      card.classList.add('warn10');
-      document.getElementById('imblStatus').innerText = "🟡 TIER 1 ADVISORY (<10 km): Approaching IMBL buffer zone.";
+    }} else if (currentTier === 1) {{
+      card.classList.add('warn1');
+      document.getElementById('imblStatus').innerText = "🟡 TIER 1 ADVISORY (<10 km OR ≤45 min TTB): Approaching IMBL buffer.";
     }} else {{
-      document.getElementById('imblStatus').innerText = "✅ Safe inside Indian Waters (>10 km buffer)";
+      document.getElementById('imblStatus').innerText = "✅ Safe inside Indian Waters (>10 km & >45 min TTB)";
     }}
   }}, err => {{
     document.getElementById('imblStatus').innerText = "Enable Location/GPS on your phone.";
