@@ -821,14 +821,29 @@ def main():
                     burn_lph = st.number_input("Boat Diesel Burn Rate (Litres/Hour)", min_value=2.0, max_value=80.0, value=12.0, step=1.0)
         with f2:
                     diesel_inr = st.number_input("Tamil Nadu Diesel Price (₹ / Litre)", min_value=70.0, max_value=130.0, value=92.5, step=0.5)
-                    shore_pack = generate_shore_to_sea_pack(harbour_name, selected_spot, route_res, drift_res, burn_lph, diesel_inr)
-                    m1, m2, m3 = st.columns(3)
-                    m1.metric("Round-Trip Fuel Cost", f"₹{shore_pack['total_cost_inr']:,.0f}", f"{shore_pack['total_litres']:.1f} L total")
-                    m2.metric("Min Return Reserve", f"{shore_pack['reserve_litres']:.1f} L", "Turn-back threshold", delta_color="off")
-                    m3.metric("Current-Assist Savings", f"₹{shore_pack['saved_inr']:,.0f}", f"{route_res.get('fuel_savings_pct', 0.0):.1f}% saved")
+                    c_surge, c_spread, c_lang = st.columns([1, 1, 1.2])
+    surge_pct = c_surge.slider("Drift Surge Margin (%)", min_value=0, max_value=50, value=25, step=5, help="Accounts for Palk Bay spring tidal eddies")
+    spread_deg = c_spread.slider("Cone Angular Spread (±°)", min_value=10, max_value=30, value=18, step=2, help="Wind & current directional uncertainty")
+    sms_lang_choice = c_lang.radio("Keypad SMS Language (GSM-7)", ["English", "Romanized Tamil (Tanglish)"], horizontal=True)
+    sms_lang_code = "ta_roman" if "Tamil" in sms_lang_choice else "en"
 
-                    s1, s2 = st.columns(2)
-        with s1:
+    shore_pack = generate_shore_to_sea_pack(
+        harbour_name,
+        selected_spot,
+        route_res,
+        drift_res,
+        burn_lph,
+        diesel_inr,
+        surge_pct=float(surge_pct),
+        spread_deg=float(spread_deg),
+        sms_lang=sms_lang_code,
+    )
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Round-Trip Fuel Cost", f"₹{shore_pack['total_cost_inr']:,.0f}", f"{shore_pack['total_litres']:.1f} L total")
+    m2.metric("Min Return Reserve", f"{shore_pack['reserve_litres']:.1f} L", "Turn-back threshold", delta_color="off")
+    m3.metric("Current-Assist Savings", f"₹{shore_pack['saved_inr']:,.0f}", f"{route_res.get('fuel_savings_pct', 0.0):.1f}% saved")
+    s1, s2 = st.columns(2)
+    with s1:
                     st.markdown("**📱 Keypad Phone SMS Alert (Zero Internet)**")
                     st.code(shore_pack["sms_text"], language="text")
                     st.download_button(
@@ -851,7 +866,7 @@ def main():
                     file_name=f"sagar_ai_offline_seapack_{harbour_name.lower().replace(' ', '_')}.html",
                     mime="text/html",
                 )
-        with s2:
+    with s2:
                     st.markdown("**🧾 Harbour Cooperative Pocket Slip (Printable)**")
                     st.code(shore_pack["pocket_slip"], language="text")
     # =========================================================================
